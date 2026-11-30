@@ -88,6 +88,28 @@
     display: none !important;
   }
 
+  /* Ensure A4 invoices and printable elements fit page width without cropping */
+  #mss-printable-invoice-a4,
+  #printable-invoice-a4,
+  .print-area {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  #mss-printable-invoice-a4 table,
+  #printable-invoice-a4 table {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    table-layout: auto !important;
+  }
+
   /* Unset flex scroll containers when printing */
   .h-screen,
   .overflow-hidden,

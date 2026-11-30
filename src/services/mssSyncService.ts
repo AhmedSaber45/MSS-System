@@ -661,6 +661,8 @@ export const mssSyncService = {
                   remaining_balance: inv.remaining_balance !== undefined ? inv.remaining_balance : 0,
                   due_date: inv.due_date || null,
                   installments_count: inv.installments_count || 0,
+                  subtotal: inv.subtotal !== undefined ? inv.subtotal : (inv.actual_sale_price || 0),
+                  items_count: inv.items_count !== undefined ? inv.items_count : (Array.isArray(inv.items) && inv.items.length > 0 ? inv.items.reduce((s: number, it: any) => s + (it.quantity || 1), 0) : 1),
                 };
 
                 const { data: insertedInv, error: invErr } = await supabase
@@ -688,7 +690,7 @@ export const mssSyncService = {
                     .eq('invoice_id', targetInvId);
 
                   if (!existingItems || existingItems.length === 0) {
-                    await supabase.from('mss_invoice_items').insert(
+                    const { error: syncItemsErr } = await supabase.from('mss_invoice_items').insert(
                       inv.items.map((it: any) => ({
                         ...(isUUID(it.id) ? { id: it.id } : {}),
                         invoice_id: targetInvId,
@@ -705,6 +707,9 @@ export const mssSyncService = {
                         source_branch: it.source_branch,
                       }))
                     );
+                    if (syncItemsErr) {
+                      console.error('CRITICAL: Sync mss_invoice_items insert failed:', syncItemsErr);
+                    }
                   }
                 } catch (itemsErr) {
                   console.warn('Sync invoice items warning:', itemsErr);

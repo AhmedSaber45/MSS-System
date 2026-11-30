@@ -15,6 +15,15 @@ export interface MSSPrintableInvoiceProps {
   onClose?: () => void;
 }
 
+export function formatScreenSizeBadge(val?: string | null): string {
+  if (!val) return '';
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('شاشة') || trimmed.includes('بوصة')) return trimmed;
+  const hasQuote = trimmed.includes('"') || trimmed.includes('”') || trimmed.toLowerCase().includes('inch');
+  return `شاشة ${trimmed}${hasQuote ? '' : '"'}`;
+}
+
 export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
   invoice,
   items: propItems,
@@ -242,7 +251,7 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
           >
             <div
               id="mss-printable-invoice-a4"
-              className="print-area w-[210mm] min-h-[297mm] bg-white p-6 sm:p-7 print:p-10 shadow-md border border-slate-300 rounded-sm text-slate-900 space-y-4 shrink-0"
+              className="print-area w-full max-w-[210mm] bg-white p-6 sm:p-7 print:p-0 print:m-0 print:w-full print:max-w-full print:min-w-0 print:min-h-0 print:shadow-none print:border-none shadow-md border border-slate-300 rounded-sm text-slate-900 space-y-4 shrink-0"
               dir="rtl"
               style={{ boxSizing: 'border-box' }}
             >
@@ -331,25 +340,31 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
             </div>
 
             {/* Line Items Table (Multi-Device Support) */}
-            <div className="border border-slate-300 rounded-xl overflow-x-auto print:overflow-visible print:border-slate-400 w-full">
-              <table className="w-full min-w-[690px] text-xs text-right border-collapse table-auto">
+            <div className="border border-slate-300 rounded-xl overflow-x-auto print:overflow-visible print:border-slate-400 w-full print:w-full">
+              <table className="w-full text-xs text-right border-collapse table-auto">
                 <thead
                   className="bg-slate-100 border-b border-slate-300 text-[11px] font-bold text-slate-700 print:bg-slate-100"
                   style={{ display: 'table-header-group' }}
                 >
                   <tr>
-                    <th className="py-2.5 px-2 w-8 min-w-[32px] text-center">#</th>
-                    <th className="py-2.5 px-3 min-w-[190px] text-right">الجهاز والموديل / المواصفات</th>
-                    <th className="py-2.5 px-2.5 w-44 min-w-[155px] text-center whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>السيريال / الحالة</th>
-                    <th className="py-2.5 px-2 w-14 min-w-[48px] text-center whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>الكمية</th>
-                    <th className="py-2.5 px-2.5 w-28 min-w-[95px] text-left whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>السعر</th>
-                    <th className="py-2.5 px-2 w-20 min-w-[65px] text-left whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>الخصم</th>
-                    <th className="py-2.5 px-3.5 w-28 min-w-[95px] text-left whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>الإجمالي</th>
+                    <th className="py-2.5 px-2 w-8 text-center">#</th>
+                    <th className="py-2.5 px-2.5 text-right">الجهاز والموديل / المواصفات</th>
+                    <th className="py-2.5 px-2 w-36 text-center whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>السيريال / الحالة</th>
+                    <th className="py-2.5 px-1.5 w-12 text-center whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>الكمية</th>
+                    <th className="py-2.5 px-2 w-24 text-left whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>السعر</th>
+                    <th className="py-2.5 px-1.5 w-16 text-left whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>الخصم</th>
+                    <th className="py-2.5 px-2.5 w-24 text-left whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>الإجمالي</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {items.map((item, idx) => {
-                    const hasSpecs = Boolean(item.processor || item.gpu || item.ram || item.storage || item.screen_size);
+                    const processor = item.processor || (items.length === 1 ? invoice.processor : null);
+                    const gpu = item.gpu || (items.length === 1 ? invoice.gpu : null);
+                    const ram = item.ram || (items.length === 1 ? invoice.ram : null);
+                    const storage = item.storage || (items.length === 1 ? invoice.storage : null);
+                    const rawScreen = item.screen_size || (items.length === 1 ? invoice.screen_size : null);
+                    const formattedScreen = rawScreen ? formatScreenSizeBadge(rawScreen) : null;
+                    const hasSpecs = Boolean(processor || gpu || ram || storage || formattedScreen);
 
                     return (
                       <tr
@@ -360,43 +375,43 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
                         <td className="py-2.5 px-2 text-center text-slate-500 font-mono text-xs tabular-nums">
                           {idx + 1}
                         </td>
-                        <td className="py-2.5 px-3 font-medium text-slate-900 min-w-[190px]">
+                        <td className="py-2.5 px-2.5 font-medium text-slate-900">
                           <div className="space-y-1">
                             <span className="text-slate-950 font-bold text-xs sm:text-sm block leading-snug">
                               {item.brand} {item.model_name}
                             </span>
                             {hasSpecs && (
                               <div className="flex flex-wrap items-center gap-1 text-[10px] leading-tight font-mono text-slate-600">
-                                {item.processor && (
+                                {processor && (
                                   <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 whitespace-nowrap font-medium">
-                                    {item.processor}
+                                    {processor}
                                   </span>
                                 )}
-                                {item.gpu && (
+                                {gpu && (
                                   <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 whitespace-nowrap font-medium">
-                                    {item.gpu}
+                                    {gpu}
                                   </span>
                                 )}
-                                {item.ram && (
+                                {ram && (
                                   <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 whitespace-nowrap font-medium">
-                                    {item.ram}
+                                    {ram}
                                   </span>
                                 )}
-                                {item.storage && (
+                                {storage && (
                                   <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 whitespace-nowrap font-medium">
-                                    {item.storage}
+                                    {storage}
                                   </span>
                                 )}
-                                {item.screen_size && (
+                                {formattedScreen && (
                                   <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 whitespace-nowrap font-medium">
-                                    {item.screen_size}
+                                    {formattedScreen}
                                   </span>
                                 )}
                               </div>
                             )}
                           </div>
                         </td>
-                        <td className="py-2.5 px-2.5 text-center whitespace-nowrap min-w-[155px]" style={{ whiteSpace: 'nowrap' }}>
+                        <td className="py-2.5 px-2 text-center whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>
                           {item.serial_number ? (
                             <span
                               className="inline-block font-mono text-[11px] font-bold bg-slate-100 px-2 py-0.5 rounded border border-slate-300 tabular-nums text-slate-900 whitespace-nowrap break-keep tracking-tight select-all"
@@ -410,20 +425,20 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
                             </span>
                           )}
                         </td>
-                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>
+                        <td className="py-2.5 px-1.5 text-center font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>
                           {item.quantity || 1}
                         </td>
-                        <td className="py-2.5 px-2.5 text-left font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap min-w-[95px]" style={{ whiteSpace: 'nowrap' }}>
+                        <td className="py-2.5 px-2 text-left font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>
                           <span className="whitespace-nowrap inline-block tabular-nums">
                             {formatCurrency(item.unit_price || item.list_price_snapshot)}
                           </span>
                         </td>
-                        <td className="py-2.5 px-2 text-left font-mono text-xs tabular-nums text-rose-600 whitespace-nowrap min-w-[65px]" style={{ whiteSpace: 'nowrap' }}>
+                        <td className="py-2.5 px-1.5 text-left font-mono text-xs tabular-nums text-rose-600 whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>
                           <span className="whitespace-nowrap inline-block tabular-nums">
                             {item.discount_amount > 0 ? `-${formatCurrency(item.discount_amount)}` : '0'}
                           </span>
                         </td>
-                        <td className="py-2.5 px-3.5 text-left font-mono font-bold text-slate-950 tabular-nums whitespace-nowrap min-w-[95px]" style={{ whiteSpace: 'nowrap' }}>
+                        <td className="py-2.5 px-2.5 text-left font-mono font-bold text-slate-950 tabular-nums whitespace-nowrap" style={{ whiteSpace: 'nowrap' }}>
                           <span className="whitespace-nowrap inline-block tabular-nums font-bold">
                             {formatCurrency(item.actual_sale_price)}
                           </span>
@@ -602,33 +617,48 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
                 <span>الجهاز / السعر</span>
                 <span>الإجمالي</span>
               </div>
-              {items.map((item, idx) => (
-                <div key={item.id || idx} className="space-y-0.5" style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
-                  <p className="font-bold text-slate-900 leading-tight">
-                    {idx + 1}. {item.brand} {item.model_name}
-                  </p>
-                  {item.serial_number ? (
-                    <p className="text-[10px] text-slate-600 font-mono">
-                      سيريال: {item.serial_number}
+              {items.map((item, idx) => {
+                const processor = item.processor || (items.length === 1 ? invoice.processor : null);
+                const gpu = item.gpu || (items.length === 1 ? invoice.gpu : null);
+                const ram = item.ram || (items.length === 1 ? invoice.ram : null);
+                const storage = item.storage || (items.length === 1 ? invoice.storage : null);
+                const rawScreen = item.screen_size || (items.length === 1 ? invoice.screen_size : null);
+                const formattedScreen = rawScreen ? formatScreenSizeBadge(rawScreen) : null;
+                const specsList = [processor, gpu, ram, storage, formattedScreen].filter(Boolean);
+
+                return (
+                  <div key={item.id || idx} className="space-y-0.5" style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
+                    <p className="font-bold text-slate-900 leading-tight">
+                      {idx + 1}. {item.brand} {item.model_name}
                     </p>
-                  ) : (
-                    <p className="text-[10px] text-slate-500">
-                      كمية بدون سيريال: {item.quantity} وحدات
-                    </p>
-                  )}
-                  <div className="flex justify-between text-slate-600 text-[10px]">
-                    <span className="tabular-nums">
-                      {item.quantity} × {formatCurrency(item.unit_price || item.list_price_snapshot)}
-                      {item.discount_amount > 0 && (
-                        <span className="text-rose-600 font-semibold"> (وفر {formatCurrency(item.discount_amount)})</span>
-                      )}
-                    </span>
-                    <span className="font-bold text-slate-950 font-mono tabular-nums">
-                      {formatCurrency(item.actual_sale_price)}
-                    </span>
+                    {specsList.length > 0 && (
+                      <p className="text-[9px] text-slate-600 font-mono leading-tight">
+                        {specsList.join(' • ')}
+                      </p>
+                    )}
+                    {item.serial_number ? (
+                      <p className="text-[10px] text-slate-600 font-mono">
+                        سيريال: {item.serial_number}
+                      </p>
+                    ) : (
+                      <p className="text-[10px] text-slate-500">
+                        كمية بدون سيريال: {item.quantity} وحدات
+                      </p>
+                    )}
+                    <div className="flex justify-between text-slate-600 text-[10px]">
+                      <span className="tabular-nums">
+                        {item.quantity} × {formatCurrency(item.unit_price || item.list_price_snapshot)}
+                        {item.discount_amount > 0 && (
+                          <span className="text-rose-600 font-semibold"> (وفر {formatCurrency(item.discount_amount)})</span>
+                        )}
+                      </span>
+                      <span className="font-bold text-slate-950 font-mono tabular-nums">
+                        {formatCurrency(item.actual_sale_price)}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Totals */}

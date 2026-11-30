@@ -65,6 +65,35 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // CPU and Generation quick selection helpers with automatic spacing
+  const genRegex = /\b([0-9]{1,2}(?:st|nd|rd|th))\b/i;
+  const genMatch = (processor || '').match(genRegex);
+  const extractedGen = genMatch ? genMatch[1].toUpperCase() : '';
+  const extractedCpu = (processor || '').replace(genRegex, '').replace(/\s+/g, ' ').trim();
+
+  const handleSelectCpu = (selectedCpu: string) => {
+    const current = (processor || '').trim();
+    const existingGen = current.match(genRegex)?.[1];
+    if (existingGen && !selectedCpu.toUpperCase().includes(existingGen.toUpperCase())) {
+      setProcessor(`${selectedCpu} ${existingGen.toUpperCase()}`);
+    } else {
+      setProcessor(selectedCpu);
+    }
+  };
+
+  const handleSelectGen = (selectedGen: string) => {
+    const current = (processor || '').trim();
+    if (!current) {
+      setProcessor(selectedGen);
+      return;
+    }
+    if (genRegex.test(current)) {
+      setProcessor(current.replace(genRegex, selectedGen).replace(/\s+/g, ' ').trim());
+    } else {
+      setProcessor(`${current} ${selectedGen}`);
+    }
+  };
+
   // Initialize or reset form state when modal opens or modelToEdit changes
   useEffect(() => {
     if (isOpen) {
@@ -384,8 +413,15 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
                 />
                 <LaptopSpecQuickSelect
                   specType="processor"
-                  value={processor}
-                  onSelect={setProcessor}
+                  value={extractedCpu}
+                  onSelect={handleSelectCpu}
+                />
+                <div className="my-1.5 border-t border-slate-200" />
+                <LaptopSpecQuickSelect
+                  specType="generation"
+                  value={extractedGen}
+                  onSelect={handleSelectGen}
+                  className="mt-0"
                 />
               </div>
 
@@ -608,6 +644,18 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
                   value={processor}
                   onChange={e => setProcessor(e.target.value)}
                   className="font-mono"
+                />
+                <LaptopSpecQuickSelect
+                  specType="processor"
+                  value={extractedCpu}
+                  onSelect={handleSelectCpu}
+                />
+                <div className="my-1.5 border-t border-slate-200" />
+                <LaptopSpecQuickSelect
+                  specType="generation"
+                  value={extractedGen}
+                  onSelect={handleSelectGen}
+                  className="mt-0"
                 />
               </div>
 

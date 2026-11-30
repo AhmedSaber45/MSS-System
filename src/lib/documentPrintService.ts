@@ -54,9 +54,9 @@ export const documentPrintService = {
         .join('\n');
 
       // 3. Define page setup rules based on document format
-      let pageRule = '@page { size: A4 portrait; margin: 10mm 12mm; }';
+      let pageRule = '@page { size: A4 portrait; margin: 8mm 10mm; }';
       let bodyStyles = 'background: #ffffff; color: #0f172a; margin: 0; padding: 0; font-family: "Cairo", "Segoe UI", Tahoma, Arial, sans-serif;';
-      let containerStyles = 'width: 100%; max-width: 210mm; margin: 0 auto;';
+      let containerStyles = 'width: 100%; max-width: 100%; margin: 0 auto;';
 
       if (options.format === 'thermal') {
         pageRule = '@page { size: 80mm auto; margin: 0; }';
@@ -127,6 +127,29 @@ export const documentPrintService = {
       body {
         margin: 0 !important;
         padding: 0 !important;
+      }
+      /* A4 and Thermal invoice clean print containment without horizontal cropping */
+      #mss-printable-invoice-a4, [id^="mss-printable-invoice"], #printable-invoice-a4, .print-area {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        box-sizing: border-box !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        box-shadow: none !important;
+        border: none !important;
+      }
+      #mss-printable-invoice-a4 table, #printable-invoice-a4 table {
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        table-layout: auto !important;
+      }
+      #mss-printable-invoice-a4 th,
+      #mss-printable-invoice-a4 td,
+      #printable-invoice-a4 th,
+      #printable-invoice-a4 td {
+        min-width: 0 !important;
       }
       /* Promotional Poster Clean Layout & Pagination for Print */
       .promotional-poster-container, [id^="mss-promotional-page-container"], [id^="mss-promotional-poster"] {

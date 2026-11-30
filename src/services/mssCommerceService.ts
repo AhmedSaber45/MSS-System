@@ -286,38 +286,95 @@ export const mssCommerceService = {
     try {
       const { data, error } = await supabase
         .from('mss_invoices')
-        .select('*')
+        .select('*, items:mss_invoice_items(*)')
         .order('sale_date', { ascending: false });
 
       if (!error && Array.isArray(data)) {
-        const cloudInvoices = data.map((row: any) => ({
-          id: row.id,
-          invoice_number: row.invoice_number,
-          device_id: row.device_id,
-          serial_number: row.serial_number,
-          model_id: row.model_id,
-          selling_branch: row.selling_branch as MSSStockLocation,
-          source_branch: row.source_branch as MSSStockLocation,
-          list_price_snapshot: Number(row.list_price_snapshot) || 0,
-          discount_amount: Number(row.discount_amount) || 0,
-          actual_sale_price: Number(row.actual_sale_price) || 0,
-          cost_snapshot: Number(row.cost_snapshot) || 0,
-          gross_profit: Number(row.gross_profit) || 0,
-          customer_name: row.customer_name || null,
-          customer_phone: row.customer_phone || null,
-          warranty_period: row.warranty_period || 'ضمان شهر كامل',
-          notes: row.notes || null,
-          sale_date: row.sale_date,
-          is_returned: Boolean(row.is_returned),
-          created_at: row.created_at,
-          updated_at: row.updated_at,
-          payment_type: (row.payment_type as MSSPaymentType) || 'FULL',
-          payment_status: (row.payment_status as MSSPaymentStatus) || 'PAID',
-          paid_amount: Number(row.paid_amount) || Number(row.actual_sale_price) || 0,
-          remaining_balance: Number(row.remaining_balance) || 0,
-          due_date: row.due_date || null,
-          installments_count: Number(row.installments_count) || 0,
-        }));
+        const localCached = getCachedInvoices();
+        const localCachedMap = new Map<string, MSSInvoice>();
+        for (const li of localCached) {
+          if (li.id) localCachedMap.set(li.id, li);
+          if (li.invoice_number) localCachedMap.set(li.invoice_number, li);
+        }
+
+        const cloudInvoices: MSSInvoice[] = data.map((row: any) => {
+          let mappedItems: MSSInvoiceItem[] | undefined = undefined;
+          if (Array.isArray(row.items) && row.items.length > 0) {
+            mappedItems = row.items.map((it: any) => {
+              const itemModel = modelMap.get(it.model_id);
+              return {
+                id: it.id,
+                invoice_id: it.invoice_id,
+                device_id: it.device_id,
+                model_id: it.model_id,
+                serial_number: it.serial_number,
+                is_serialized: it.is_serialized ?? Boolean(it.serial_number),
+                quantity: Number(it.quantity) || 1,
+                unit_price: Number(it.unit_price) || 0,
+                list_price_snapshot: Number(it.list_price_snapshot) || 0,
+                discount_amount: Number(it.discount_amount) || 0,
+                actual_sale_price: Number(it.actual_sale_price) || 0,
+                cost_snapshot: Number(it.cost_snapshot) || 0,
+                gross_profit: Number(it.gross_profit) || 0,
+                source_branch: it.source_branch,
+                brand: itemModel?.brand || '',
+                model_name: itemModel?.model_name || '',
+                category: itemModel?.category,
+                processor: itemModel?.processor,
+                gpu: itemModel?.gpu,
+                ram: itemModel?.ram,
+                storage: itemModel?.storage,
+                screen_size: itemModel?.screen_size,
+              };
+            });
+          } else {
+            // Check if local cache has preserved multi-device items for this invoice
+            const localMatch = localCachedMap.get(row.id) || localCachedMap.get(row.invoice_number);
+            if (localMatch && Array.isArray(localMatch.items) && localMatch.items.length > 0) {
+              mappedItems = localMatch.items;
+            }
+          }
+
+          const totalUnits = mappedItems && mappedItems.length > 0
+            ? mappedItems.reduce((s, it) => s + (it.quantity || 1), 0)
+            : Number(row.items_count) || 1;
+
+          const totalSub = mappedItems && mappedItems.length > 0
+            ? mappedItems.reduce((s, it) => s + (it.list_price_snapshot || it.actual_sale_price), 0)
+            : Number(row.subtotal) || Number(row.actual_sale_price) || 0;
+
+          return {
+            id: row.id,
+            invoice_number: row.invoice_number,
+            device_id: row.device_id,
+            serial_number: row.serial_number,
+            model_id: row.model_id,
+            selling_branch: row.selling_branch as MSSStockLocation,
+            source_branch: row.source_branch as MSSStockLocation,
+            list_price_snapshot: Number(row.list_price_snapshot) || 0,
+            discount_amount: Number(row.discount_amount) || 0,
+            actual_sale_price: Number(row.actual_sale_price) || 0,
+            cost_snapshot: Number(row.cost_snapshot) || 0,
+            gross_profit: Number(row.gross_profit) || 0,
+            customer_name: row.customer_name || null,
+            customer_phone: row.customer_phone || null,
+            warranty_period: row.warranty_period || 'ضمان شهر كامل',
+            notes: row.notes || null,
+            sale_date: row.sale_date,
+            is_returned: Boolean(row.is_returned),
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            payment_type: (row.payment_type as MSSPaymentType) || 'FULL',
+            payment_status: (row.payment_status as MSSPaymentStatus) || 'PAID',
+            paid_amount: Number(row.paid_amount) || Number(row.actual_sale_price) || 0,
+            remaining_balance: Number(row.remaining_balance) || 0,
+            due_date: row.due_date || null,
+            installments_count: Number(row.installments_count) || 0,
+            subtotal: totalSub,
+            items_count: totalUnits,
+            items: mappedItems,
+          };
+        });
 
         // Retrieve pending outbox operations to preserve legitimate unsynced offline sales
         let pendingLocalInvoices: MSSInvoice[] = [];
@@ -843,6 +900,8 @@ export const mssCommerceService = {
           remaining_balance: newInvoice.remaining_balance,
           due_date: newInvoice.due_date,
           installments_count: newInvoice.installments_count,
+          subtotal: newInvoice.subtotal,
+          items_count: newInvoice.items_count,
         })
         .select()
         .single();
@@ -855,25 +914,25 @@ export const mssCommerceService = {
         schedulesToStore.forEach(s => (s.invoice_id = data.id));
         constructedItems.forEach(it => (it.invoice_id = data.id));
 
-        try {
-          await supabase.from('mss_invoice_items').insert(
-            constructedItems.map(it => ({
-              invoice_id: data.id,
-              device_id: it.device_id || null,
-              model_id: it.model_id,
-              serial_number: it.serial_number || null,
-              quantity: it.quantity,
-              list_price_snapshot: it.list_price_snapshot,
-              unit_price: it.unit_price,
-              discount_amount: it.discount_amount,
-              actual_sale_price: it.actual_sale_price,
-              cost_snapshot: it.cost_snapshot,
-              gross_profit: it.gross_profit,
-              source_branch: it.source_branch,
-            }))
-          );
-        } catch {
-          // Fallback handled
+        const { error: itemsError } = await supabase.from('mss_invoice_items').insert(
+          constructedItems.map(it => ({
+            invoice_id: data.id,
+            device_id: it.device_id || null,
+            model_id: it.model_id,
+            serial_number: it.serial_number || null,
+            quantity: it.quantity,
+            list_price_snapshot: it.list_price_snapshot,
+            unit_price: it.unit_price,
+            discount_amount: it.discount_amount,
+            actual_sale_price: it.actual_sale_price,
+            cost_snapshot: it.cost_snapshot,
+            gross_profit: it.gross_profit,
+            source_branch: it.source_branch,
+          }))
+        );
+
+        if (itemsError) {
+          console.error('CRITICAL: Supabase mss_invoice_items insert failed:', itemsError);
         }
       }
     } catch (err) {

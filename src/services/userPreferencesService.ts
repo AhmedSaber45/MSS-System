@@ -18,6 +18,7 @@ export const PREF_KEYS = {
   MSS_PROMO_SORT_ORDER: 'shop_pref_mss_promo_sort_order_v1',
   MSS_PROMO_SHOW_PRICE: 'shop_pref_mss_promo_show_price_v1',
   MSS_PROMO_SHOW_QUANTITY: 'shop_pref_mss_promo_show_quantity_v1',
+  MSS_SALES_SELLING_BRANCH: 'shop_pref_mss_sales_selling_branch_v1',
 } as const;
 
 export type PreferenceKey = (typeof PREF_KEYS)[keyof typeof PREF_KEYS];
@@ -122,5 +123,30 @@ export const userPreferencesService = {
       }
     }
     return boolVal;
+  },
+
+  getString(key: PreferenceKey, defaultValue: string): string {
+    const storage = getStorage();
+    if (!storage) return defaultValue;
+    try {
+      const raw = storage.getItem(key);
+      if (raw === null || raw.trim() === '') return defaultValue;
+      return raw.trim();
+    } catch {
+      return defaultValue;
+    }
+  },
+
+  setString(key: PreferenceKey, value: string): string {
+    const trimmed = (value || '').trim();
+    const storage = getStorage();
+    if (storage) {
+      try {
+        storage.setItem(key, trimmed);
+      } catch {
+        // Non-fatal
+      }
+    }
+    return trimmed;
   },
 };

@@ -35,6 +35,7 @@ import { SearchableItemSelect } from '@/components/common/SearchableItemSelect';
 import { MSSPrintableInvoice } from '@/components/placeholders/mss/MSSPrintableInvoice';
 import type { MSSDevice, MSSStockLocation } from '@/types/mssInventory';
 import { useMSSLocations } from '@/hooks/useMSSLocations';
+import { userPreferencesService, PREF_KEYS } from '@/services/userPreferencesService';
 import type { MSSInvoice, MSSPaymentType, NewMSSSaleItemInput } from '@/types/mssCommerce';
 
 export interface SaleCartItem {
@@ -80,13 +81,33 @@ export const MSSSalesView: React.FC = () => {
   const [itemError, setItemError] = useState<string>('');
 
   const { locations } = useMSSLocations();
-  const [sellingBranch, setSellingBranch] = useState<MSSStockLocation>(() => locations[0] || '');
+  const [sellingBranch, setSellingBranch] = useState<MSSStockLocation>(() => {
+    const saved = userPreferencesService.getString(PREF_KEYS.MSS_SALES_SELLING_BRANCH, '');
+    if (saved && (locations.length === 0 || locations.includes(saved))) {
+      return saved as MSSStockLocation;
+    }
+    return (locations[0] || '') as MSSStockLocation;
+  });
 
   useEffect(() => {
-    if (locations.length > 0 && !locations.includes(sellingBranch)) {
-      setSellingBranch(locations[0]);
+    if (locations.length === 0) return;
+    const saved = userPreferencesService.getString(PREF_KEYS.MSS_SALES_SELLING_BRANCH, '');
+    if (saved && locations.includes(saved)) {
+      if (sellingBranch !== saved) {
+        setSellingBranch(saved as MSSStockLocation);
+      }
+    } else if (sellingBranch && locations.includes(sellingBranch)) {
+      if (saved !== sellingBranch) {
+        userPreferencesService.setString(PREF_KEYS.MSS_SALES_SELLING_BRANCH, sellingBranch);
+      }
+    } else {
+      const fallback = (locations[0] || '') as MSSStockLocation;
+      setSellingBranch(fallback);
+      if (fallback) {
+        userPreferencesService.setString(PREF_KEYS.MSS_SALES_SELLING_BRANCH, fallback);
+      }
     }
-  }, [locations, sellingBranch]);
+  }, [locations]);
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [paymentType, setPaymentType] = useState<MSSPaymentType>('FULL');
@@ -356,6 +377,21 @@ export const MSSSalesView: React.FC = () => {
     };
   }, [cartItems, sellingBranch]);
 
+  // Breakdown of selected devices by source branch / warehouse
+  const branchBreakdown = useMemo(() => {
+    if (cartItems.length === 0) return [];
+    const map = new Map<string, number>();
+    for (const item of cartItems) {
+      const branch = (item.source_branch || sellingBranch || 'غير محدد').trim();
+      const count = Number(item.quantity) || 1;
+      map.set(branch, (map.get(branch) || 0) + count);
+    }
+    return Array.from(map.entries()).map(([branch, count]) => ({
+      branch,
+      count,
+    }));
+  }, [cartItems, sellingBranch]);
+
   const remainingBalance =
     paymentType === 'FULL' ? 0 : Math.max(0, grandTotal - initialPayment);
 
@@ -494,7 +530,7 @@ export const MSSSalesView: React.FC = () => {
                 isItemDisabled={d => d.status !== 'AVAILABLE' || (d.quantity !== undefined && d.quantity <= 0)}
                 getKey={d => d.id}
                 getSearchableText={d =>
-                  `${d.serial_number || ''} ${d.brand || ''} ${d.model_name || ''} ${d.model?.processor || ''} ${d.model?.gpu || ''} ${d.stock_location}`
+                  `${d.serial_number || ''} ${d.brand || ''} ${d.model_name || ''} ${d.model?.processor || ''} ${d.model?.gpu || ''} ${d.model?.ram || ''} ${d.model?.storage || ''} ${d.model?.screen_size || ''} ${d.physical_condition || ''} ${d.notes || ''} ${d.stock_location}`
                 }
                 placeholder="ابحث بالاسم، الموديل، الماركة، المعالج أو السيريال..."
                 emptyMessage="لا توجد أجهزة متوفرة مطابقة للبحث"
@@ -503,6 +539,18 @@ export const MSSSalesView: React.FC = () => {
                   const isSerialized = Boolean(d.is_serialized && d.serial_number);
                   const maxStock = d.quantity && d.quantity > 0 ? d.quantity : 1;
                   const cartItem = cartItems.find(i => i.device_id === d.id);
+                  const formattedScreen = d.model?.screen_size
+                    ? d.model.screen_size.includes('"') || d.model.screen_size.includes('بوصة')
+                      ? d.model.screen_size
+                      : `${d.model.screen_size}"`
+                    : null;
+                  const specs = [
+                    d.model?.processor,
+                    d.model?.gpu,
+                    d.model?.ram,
+                    d.model?.storage,
+                    formattedScreen,
+                  ].filter(Boolean);
 
                   return (
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-0.5">
@@ -521,10 +569,15 @@ export const MSSSalesView: React.FC = () => {
                             </Badge>
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-500 truncate mt-0.5 font-mono">
-                          {[d.model?.processor, d.model?.gpu, d.model?.ram].filter(Boolean).join(' • ') ||
-                            d.physical_condition}
-                        </p>
+                        <div className="flex items-center gap-2 flex-wrap mt-1 text-[11px]">
+                          {specs.length > 0 && (
+                            <span className="text-slate-600 font-mono font-medium">
+                              {specs.join(' • ')}
+                            </span>
+                          )}
+                  
+                
+                        </div>
                       </div>
 
                       {/* Right controls: Quantity input for bulk + Branch & Price */}
@@ -654,11 +707,23 @@ export const MSSSalesView: React.FC = () => {
                             <span className="font-bold text-slate-900 block">
                               {item.brand} {item.model_name}
                             </span>
-                            <span className="text-[11px] text-slate-500 block truncate max-w-xs font-mono">
-                              {[item.processor, item.gpu, item.ram, item.storage]
-                                .filter(Boolean)
-                                .join(' • ') || item.physical_condition}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 mt-0.5">
+                              <span className="font-mono">
+                                {[
+                                  item.processor,
+                                  item.gpu,
+                                  item.ram,
+                                  item.storage,
+                                  item.screen_size
+                                    ? item.screen_size.includes('"') || item.screen_size.includes('بوصة')
+                                      ? item.screen_size
+                                      : `${item.screen_size}"`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' • ') || item.physical_condition}
+                              </span>
+                            </div>
                           </td>
                           <td className="p-2.5">
                             {item.serial_number ? (
@@ -807,7 +872,13 @@ export const MSSSalesView: React.FC = () => {
                 </label>
                 <Select
                   value={sellingBranch}
-                  onChange={e => setSellingBranch(e.target.value as MSSStockLocation)}
+                  onChange={e => {
+                    const chosen = e.target.value as MSSStockLocation;
+                    setSellingBranch(chosen);
+                    if (chosen) {
+                      userPreferencesService.setString(PREF_KEYS.MSS_SALES_SELLING_BRANCH, chosen);
+                    }
+                  }}
                   options={locations.map(loc => ({
                     value: loc,
                     label: loc,
@@ -820,14 +891,22 @@ export const MSSSalesView: React.FC = () => {
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   فروع المخزون للأجهزة
                 </label>
-                <div className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-800 font-semibold flex items-center justify-between">
-                  <span>
-                    {cartItems.length > 0
-                      ? Array.from(new Set(cartItems.map(i => i.source_branch))).join(' و ')
-                      : sellingBranch}
-                  </span>
-                  <Badge variant="default" size="sm">
-                    {cartItems.length} أجهزة محددة
+                <div className="w-full min-h-10 px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-800 font-semibold flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {cartItems.length > 0 ? (
+                      branchBreakdown.map((b, idx) => (
+                        <span key={b.branch} className="inline-flex items-center gap-1">
+                          {idx > 0 && <span className="text-slate-400 font-normal">و</span>}
+                          <span className="font-bold text-slate-900">{b.branch}</span>
+                          <span className="text-blue-700 font-mono font-bold">{b.count} محدد</span>
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-slate-500 font-normal">{sellingBranch}</span>
+                    )}
+                  </div>
+                  <Badge variant="default" size="sm" className="shrink-0">
+                    {totalUnits} {totalUnits === 1 ? 'جهاز محدد' : 'أجهزة محددة'}
                   </Badge>
                 </div>
                 <p className="text-xs text-slate-500 mt-1">يُخصم كل جهاز تلقائياً من فرع مخزنه الأصلي</p>

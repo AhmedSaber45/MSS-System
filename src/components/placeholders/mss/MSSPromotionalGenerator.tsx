@@ -1696,6 +1696,7 @@ export const MSSPromotionalGenerator: React.FC<MSSPromotionalGeneratorProps> = (
                       <th className="p-2">الرام</th>
                       <th className="p-2">الهارد</th>
                       <th className="p-2">كارت الشاشة</th>
+                      <th className="p-2">الشاشة</th>
                       <th className="p-2">السعر</th>
                       <th className="p-2 text-center">إجراءات</th>
                     </tr>
@@ -1706,7 +1707,7 @@ export const MSSPromotionalGenerator: React.FC<MSSPromotionalGeneratorProps> = (
                       if (isEditing) {
                         return (
                           <tr key={item.id} className="bg-amber-50">
-                            <td className="p-2" colSpan={8}>
+                            <td className="p-2" colSpan={9}>
                               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                                 <div>
                                   <label className="text-slate-500 block">الماركة:</label>
@@ -1765,7 +1766,14 @@ export const MSSPromotionalGenerator: React.FC<MSSPromotionalGeneratorProps> = (
                                         generation: e.target.value,
                                       }))
                                     }
-                                    className="w-full px-2 py-1 rounded border border-slate-300 bg-white"
+                                    className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono"
+                                  />
+                                  <LaptopSpecQuickSelect
+                                    specType="generation"
+                                    value={editFormData.generation}
+                                    onSelect={val =>
+                                      setEditFormData(prev => ({ ...prev, generation: val }))
+                                    }
                                   />
                                 </div>
                                 <div>
@@ -1826,6 +1834,28 @@ export const MSSPromotionalGenerator: React.FC<MSSPromotionalGeneratorProps> = (
                                   />
                                 </div>
                                 <div>
+                                  <label className="text-slate-500 block">الشاشة:</label>
+                                  <input
+                                    type="text"
+                                    value={editFormData.screen || ''}
+                                    onChange={e =>
+                                      setEditFormData(prev => ({
+                                        ...prev,
+                                        screen: e.target.value,
+                                      }))
+                                    }
+                                    placeholder='مثال: 14" أو 15.6'
+                                    className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono"
+                                  />
+                                  <LaptopSpecQuickSelect
+                                    specType="screen"
+                                    value={editFormData.screen}
+                                    onSelect={val =>
+                                      setEditFormData(prev => ({ ...prev, screen: val }))
+                                    }
+                                  />
+                                </div>
+                                <div>
                                   <label className="text-slate-500 block">السعر (ج.م):</label>
                                   <input
                                     type="number"
@@ -1879,6 +1909,7 @@ export const MSSPromotionalGenerator: React.FC<MSSPromotionalGeneratorProps> = (
                           <td className="p-2 font-mono text-slate-700">{item.ram}</td>
                           <td className="p-2 font-mono text-slate-700">{item.storage}</td>
                           <td className="p-2 font-mono text-slate-700">{item.gpu}</td>
+                          <td className="p-2 font-mono text-slate-700">{item.screen || '---'}</td>
                           <td className="p-2 font-mono font-bold text-emerald-700">
                             {item.price ? formatCurrency(item.price) : '---'}
                           </td>

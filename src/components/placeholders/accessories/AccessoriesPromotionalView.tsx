@@ -406,10 +406,15 @@ export const AccessoriesPromotionalView: React.FC = () => {
                 </label>
                 <input
                   type="text"
-                  placeholder="مثال: الجيل الحادي عشر"
+                  placeholder="مثال: 11TH أو الجيل الحادي عشر"
                   value={formData.generation}
                   onChange={e => handleFieldChange('generation', e.target.value)}
-                  className="w-full text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 focus:ring-2 focus:ring-blue-500"
+                  className="w-full text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 focus:ring-2 focus:ring-blue-500 font-mono"
+                />
+                <LaptopSpecQuickSelect
+                  specType="generation"
+                  value={formData.generation}
+                  onSelect={val => handleFieldChange('generation', val)}
                 />
               </div>
             </div>
