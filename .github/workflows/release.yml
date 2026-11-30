@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tagName:
-        description: 'Release Tag Name (e.g. v1.1.4)'
+        description: 'Release Tag Name (e.g. v1.1.5)'
         required: false
-        default: 'v1.1.4'
+        default: 'v1.1.5'
 
 permissions:
   contents: write
@@ -75,17 +75,23 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         with:
           projectPath: './'
-          tagName: ${{ inputs.tagName || (github.ref_type == 'tag' && github.ref_name) || 'v1.1.4' }}
+          tagName: ${{ inputs.tagName || (github.ref_type == 'tag' && github.ref_name) || 'v1.1.5' }}
           releaseName: 'AS System v__VERSION__'
           releaseBody: |
             ## AS System v__VERSION__
-            - **Promotional Image Table Refinements**:
-              - Processor column locked strictly to ONE LINE without text wrapping or ellipsis truncation, with safe inner padding and centering.
-              - RAM column spaced comfortably with increased inner horizontal padding, dynamic single-line font scaling, and isolation from Storage.
-              - Storage and Screen columns locked to single-line containment without text wrapping.
-              - Model and Generation columns naturally wrap onto multiple lines.
-              - All promotional table columns strictly contained within image boundaries across live preview, Canvas, PNG, JPG, and PDF exports.
-            - **Laptop Specifications Quick-Select**: Preserved `INTEL IRIS` GPU option (`AMD`, `NVIDIA`, `INTEL`, `INTEL IRIS`) and `13` Screen option (`13`, `14.1`, `15.6`) across all laptop specification forms.
+            - **MSS Multi-Device & Multi-Model Invoicing Integrity**:
+              - Permanent detection, logging, and recovery for invoice items persistence.
+              - Persists exact line items, `items_count`, and `subtotal` for multiple devices and models.
+              - Enhanced local cache and offline sync preservation for all invoice item rows.
+            - **A4 Invoice Layout & Print Improvements**:
+              - Anti-cropping protection for printable invoices in A4 formats across desktop and web print dialogs.
+              - Unified spec badges styling for screen size, CPU, RAM, and Storage.
+            - **Selling Branch Persistence**:
+              - User's selected selling branch in MSS Invoicing is remembered in local storage across sessions.
+              - Accurate branch breakdown and automated branch inventory allocation.
+            - **Laptop Specification Quick-Selection**:
+              - Added CPU generation quick-select buttons with automatic spacing.
+              - Added light gray separator line between CPU family and generation buttons for improved UI/UX.
             - **Auto-Updater & Installers**: Signed Windows NSIS (`.exe`) and MSI installers with verified `latest.json` auto-updater manifest.
           releaseDraft: false
           prerelease: false
