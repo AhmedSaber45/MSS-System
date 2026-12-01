@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tagName:
-        description: 'Release Tag Name (e.g. v1.1.5)'
+        description: 'Release Tag Name (e.g. v1.1.6)'
         required: false
-        default: 'v1.1.5'
+        default: 'v1.1.6'
 
 permissions:
   contents: write
@@ -75,24 +75,29 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         with:
           projectPath: './'
-          tagName: ${{ inputs.tagName || (github.ref_type == 'tag' && github.ref_name) || 'v1.1.5' }}
+          tagName: ${{ inputs.tagName || (github.ref_type == 'tag' && github.ref_name) || 'v1.1.6' }}
           releaseName: 'AS System v__VERSION__'
           releaseBody: |
             ## AS System v__VERSION__
-            - **MSS Multi-Device & Multi-Model Invoicing Integrity**:
-              - Permanent detection, logging, and recovery for invoice items persistence.
-              - Persists exact line items, `items_count`, and `subtotal` for multiple devices and models.
-              - Enhanced local cache and offline sync preservation for all invoice item rows.
-            - **A4 Invoice Layout & Print Improvements**:
-              - Anti-cropping protection for printable invoices in A4 formats across desktop and web print dialogs.
-              - Unified spec badges styling for screen size, CPU, RAM, and Storage.
-            - **Selling Branch Persistence**:
-              - User's selected selling branch in MSS Invoicing is remembered in local storage across sessions.
-              - Accurate branch breakdown and automated branch inventory allocation.
-            - **Laptop Specification Quick-Selection**:
-              - Added CPU generation quick-select buttons with automatic spacing.
-              - Added light gray separator line between CPU family and generation buttons for improved UI/UX.
-            - **Auto-Updater & Installers**: Signed Windows NSIS (`.exe`) and MSI installers with verified `latest.json` auto-updater manifest.
+
+            ### New Features
+            - **Internal Unit-Level MSS Inventory Architecture**: Non-serialized inventory batches now expand internally into distinct trackable unit rows (`quantity = 1`) while preserving aggregated grouped views in Inventory, Sales, and Reservations.
+            - **Per-Device Invoice Item Notes**: Dedicated note editing and persistence per invoice item, rendered cleanly across printable and A4 PDF invoices.
+            - **Model Cost Price Semantics**: Catalog models store an independent default acquisition cost (`default_cost_price`) separate from unit selling/offer prices (`list_price`), preserving cost overrides per device.
+
+            ### Improvements
+            - **Public MSS Inventory Branch Statistics**: Live branch-level sold and stock counts backed by `vw_public_mss_inventory` and `vw_public_mss_sold_summary` while keeping all internal costs, customer info, and serials private.
+            - **Automatic Desktop Updates**: Signed Windows NSIS (`.exe`) and MSI installers paired with `latest.json` auto-updater metadata.
+
+            ### Bug Fixes
+            - **Aggregated Inventory Deduction & Offline Sync**: Fixed double/under-deduction issues on bulk sales, partial transfers, reservations, and Outbox retries (`_deducted_remote_map` idempotency and unit allocation).
+            - **Invoice & Sold View Parity**: Accurate grouping of sold items per invoice transaction with zero double-counting.
+
+            ### MSS Inventory & Data Integrity
+            - Legacy aggregated rows (`is_legacy_converted`) are safely filtered out across desktop services, catalog availability views, allocation RPCs, and public views to prevent double-counting.
+
+            ### Upgrade Notes
+            - **Manual Database Migrations Required**: New SQL migrations (`20261201_*` and `20261202_*` in `supabase/migrations/`) are **not** executed automatically. Take a database backup, review the migration scripts, run the schema and conversion scripts in order, and verify results with the included read-only reconciliation queries (`20261202_mss_legacy_migration_validation.sql`).
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true
