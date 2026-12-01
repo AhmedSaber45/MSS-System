@@ -51,6 +51,8 @@ export function buildReconciledSoldSummary(params: {
       model_id?: string | null;
       quantity?: number | null;
       source_branch?: string | null;
+      allocated_unit_ids?: string[] | null;
+      allocated_units?: Array<{ device_id?: string | null; is_active?: boolean | null }> | null;
     }> | null;
   }>;
   soldDevices?: Array<{
@@ -90,6 +92,18 @@ export function buildReconciledSoldSummary(params: {
     if (items) {
       for (const it of items) {
         if (it.device_id) invoicedDeviceIds.add(String(it.device_id));
+        if (Array.isArray(it.allocated_unit_ids)) {
+          for (const uid of it.allocated_unit_ids) {
+            if (uid) invoicedDeviceIds.add(String(uid));
+          }
+        }
+        if (Array.isArray(it.allocated_units)) {
+          for (const au of it.allocated_units) {
+            if (au?.device_id && au.is_active !== false) {
+              invoicedDeviceIds.add(String(au.device_id));
+            }
+          }
+        }
         const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
         addSold(
           it.model_id || inv.model_id,

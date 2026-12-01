@@ -7,6 +7,12 @@ import { backupService } from './backupService.ts';
 import { mssOperationalService } from './mssOperationalService.ts';
 import { aggregateInventorySummary } from './mssInventoryAggregation.ts';
 import { resolveModelCostPrice, resolveNewDevicePayloadPrices } from '../lib/mssPricing.ts';
+import {
+  getUnitQuantity,
+  isSerializedDevice,
+  selectUnitsForQuantity,
+  isMissingUnitSchemaError,
+} from '../lib/mssUnitInventory.ts';
 import type {
   MSSDevice,
   NewMSSDeviceInput,
@@ -33,7 +39,7 @@ function getPendingDevices(): MSSDevice[] {
     const raw = safeStorage.getItem(MSS_PENDING_DEVICES_CACHE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? parsed.filter((d: any) => d?.is_legacy_converted !== true) : [];
   } catch {
     return [];
   }
@@ -72,7 +78,7 @@ function getCachedDevices(): MSSDevice[] {
       return [];
     }
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? parsed.filter((d: any) => d?.is_legacy_converted !== true) : [];
   } catch {
     return [];
   }
@@ -188,7 +194,7 @@ export const mssInventoryService = {
         const pendingDevices = getPendingDevices();
 
         const cloudDevices: MSSDevice[] = data
-          .filter((row: any) => !deletedIds.has(row.id))
+          .filter((row: any) => !deletedIds.has(row.id) && row?.is_legacy_converted !== true)
           .map((row: any) => {
             const parsedQty = Number(row.quantity);
             const resolvedQty =
@@ -200,6 +206,13 @@ export const mssInventoryService = {
               serial_number: row.serial_number || null,
               is_serialized: row.is_serialized !== undefined ? Boolean(row.is_serialized) : Boolean(row.serial_number),
               quantity: resolvedQty,
+              batch_id: row.batch_id || null,
+              is_legacy_converted: Boolean(row.is_legacy_converted),
+              legacy_source_device_id: row.legacy_source_device_id || null,
+              legacy_unit_index:
+                row.legacy_unit_index !== undefined && row.legacy_unit_index !== null
+                  ? Number(row.legacy_unit_index)
+                  : null,
               model_id: row.model_id,
               purchase_cost: Number(row.purchase_cost) || 0,
               list_price: Number(row.list_price) || 0,
@@ -483,67 +496,86 @@ export const mssInventoryService = {
       throw new Error(`تاريخ الشراء (${purchaseDate}) لا يمكن أن يكون في المستقبل.`);
     }
 
-    const newId = generateUUID();
+    const batchId = generateUUID();
     const now = new Date().toISOString();
-
     const resolvedBulkPrices = resolveNewDevicePayloadPrices({
       inputCost: input.purchase_cost,
       inputListPrice: input.list_price,
       model,
     });
+    const cleanCondition = input.physical_condition?.trim() || 'فرز أول ممتاز';
+    const cleanNotes = input.notes?.trim() || null;
 
-    const bulkDevice: MSSDevice = {
-      id: newId,
-      serial_number: null,
-      is_serialized: false,
-      quantity: qty,
-      model_id: input.model_id,
-      purchase_cost: resolvedBulkPrices.purchaseCost,
-      list_price: resolvedBulkPrices.listPrice,
-      purchase_date: purchaseDate,
-      physical_condition: input.physical_condition?.trim() || 'فرز أول ممتاز',
-      stock_location: input.stock_location,
-      status: 'AVAILABLE',
-      notes: input.notes?.trim() || null,
-      created_at: now,
-      updated_at: now,
-      _synced: false,
-      model,
-      model_name: model.model_name,
-      brand: model.brand,
-      category: model.category,
-    };
+    // Create `qty` individual internal unit rows (each quantity = 1, serial_number = null)
+    const createdUnits: MSSDevice[] = [];
+    for (let i = 0; i < qty; i++) {
+      createdUnits.push({
+        id: generateUUID(),
+        serial_number: null,
+        is_serialized: false,
+        quantity: 1,
+        batch_id: batchId,
+        model_id: input.model_id,
+        purchase_cost: resolvedBulkPrices.purchaseCost,
+        list_price: resolvedBulkPrices.listPrice,
+        purchase_date: purchaseDate,
+        physical_condition: cleanCondition,
+        stock_location: input.stock_location,
+        status: 'AVAILABLE',
+        notes: cleanNotes,
+        created_at: now,
+        updated_at: now,
+        _synced: false,
+        model,
+        model_name: model.model_name,
+        brand: model.brand,
+        category: model.category,
+      });
+    }
 
     let synced = false;
-    // Try remote insert to Supabase
+    // Try remote batch insert to Supabase
     try {
-      const { data, error } = await supabase
-        .from('mss_devices')
-        .insert({
-          id: bulkDevice.id,
-          serial_number: null,
-          is_serialized: false,
-          quantity: bulkDevice.quantity,
-          model_id: bulkDevice.model_id,
-          purchase_cost: bulkDevice.purchase_cost,
-          list_price: bulkDevice.list_price,
-          purchase_date: bulkDevice.purchase_date,
-          physical_condition: bulkDevice.physical_condition,
-          stock_location: bulkDevice.stock_location,
-          status: bulkDevice.status,
-          notes: bulkDevice.notes,
-        })
-        .select()
-        .single();
+      const insertPayloads = createdUnits.map(u => ({
+        id: u.id,
+        serial_number: null,
+        is_serialized: false,
+        quantity: 1,
+        batch_id: batchId,
+        model_id: u.model_id,
+        purchase_cost: u.purchase_cost,
+        list_price: u.list_price,
+        purchase_date: u.purchase_date,
+        physical_condition: u.physical_condition,
+        stock_location: u.stock_location,
+        status: u.status,
+        notes: u.notes,
+      }));
 
-      if (!error && data) {
+      let { data, error } = await supabase
+        .from('mss_devices')
+        .insert(insertPayloads)
+        .select();
+
+      // Schema-safe fallback if batch_id column is not yet added in remote Supabase
+      if (error && isMissingUnitSchemaError(error)) {
+        const legacyPayloads = insertPayloads.map(({ batch_id: _b, ...rest }) => rest);
+        const retry = await supabase.from('mss_devices').insert(legacyPayloads).select();
+        data = retry.data;
+        error = retry.error;
+      }
+
+      if (!error && Array.isArray(data) && data.length === createdUnits.length) {
         synced = true;
-        bulkDevice.id = data.id;
-        bulkDevice.quantity = Number(data.quantity) || bulkDevice.quantity;
-        bulkDevice.is_serialized = data.is_serialized !== undefined ? Boolean(data.is_serialized) : false;
-        bulkDevice.created_at = data.created_at;
-        bulkDevice.updated_at = data.updated_at;
-        bulkDevice._synced = true;
+        for (let i = 0; i < createdUnits.length; i++) {
+          const row = data[i];
+          createdUnits[i].id = row.id;
+          createdUnits[i].quantity = 1;
+          createdUnits[i].is_serialized = row.is_serialized !== undefined ? Boolean(row.is_serialized) : false;
+          createdUnits[i].created_at = row.created_at || now;
+          createdUnits[i].updated_at = row.updated_at || now;
+          createdUnits[i]._synced = true;
+        }
       } else if (error) {
         if (error.code === '23502' && error.message?.includes('serial_number')) {
           throw new Error('قاعدة البيانات السحابية لا تدعم المخزون غير المسلسل حالياً لأن عمود serial_number مفروض كـ NOT NULL. يرجى تطبيق ملف الترحيل SQL المرفق لتمكين المخزون المجمع.');
@@ -561,27 +593,34 @@ export const mssInventoryService = {
     }
 
     if (synced) {
-      removePendingDevice(bulkDevice.id);
+      for (const u of createdUnits) removePendingDevice(u.id);
     } else {
-      addPendingDevice(bulkDevice);
-      // Queue in Outbox
+      for (const u of createdUnits) addPendingDevice(u);
+      // Queue batch in Outbox so offline sync inserts all `qty` unit IDs idempotently
       mssSyncService
         .queueOperation(
           'DEVICE_ADD',
-          bulkDevice,
-          `إضافة دفعة مخزون مجمعة غير مسلسلة (${bulkDevice.quantity} وحدة) للموديل ${model.brand} ${model.model_name} بموقع (${bulkDevice.stock_location})`,
-          bulkDevice.stock_location
+          {
+            is_bulk_batch: true,
+            batch_id: batchId,
+            model_id: input.model_id,
+            stock_location: input.stock_location,
+            quantity: qty,
+            units: createdUnits,
+          },
+          `إضافة دفعة مخزون مجمعة غير مسلسلة (${qty} وحدة) للموديل ${model.brand} ${model.model_name} بموقع (${input.stock_location})`,
+          input.stock_location
         )
         .catch(console.warn);
     }
 
     const cached = getCachedDevices();
-    cached.unshift(bulkDevice);
+    cached.unshift(...createdUnits);
     saveCachedDevices(cached);
 
     backupService.notifyDataChanged(`إضافة مخزون MSS غير مسلسل: ${model.model_name} (${qty} جهاز)`);
 
-    return bulkDevice;
+    return createdUnits[0];
   },
 
   /**
@@ -602,7 +641,17 @@ export const mssInventoryService = {
       throw new Error(`لا يمكن تحويل مخزون بحالة (${stock.status})، يجب أن يكون متاحاً للبيع.`);
     }
 
-    const currentQty = stock.quantity && stock.quantity > 0 ? stock.quantity : 1;
+    const matchingNonSer = cached.filter(
+      d =>
+        d.model_id === stock.model_id &&
+        d.stock_location === stock.stock_location &&
+        d.status === 'AVAILABLE' &&
+        !isSerializedDevice(d)
+    );
+    const totalGroupQty = matchingNonSer.reduce((s, d) => s + getUnitQuantity(d), 0);
+    const stockRowQty = getUnitQuantity(stock);
+    const isGroupedUnitTarget = stockRowQty === 1 && matchingNonSer.length > 1;
+    const currentQty = isGroupedUnitTarget ? totalGroupQty : stockRowQty;
 
     // Clean and validate serial numbers list
     if (!Array.isArray(input.serial_numbers) || input.serial_numbers.length === 0) {
@@ -640,54 +689,200 @@ export const mssInventoryService = {
       }
     }
 
-    // Prepare converted devices
     const now = new Date().toISOString();
     const convertedDevices: MSSDevice[] = [];
-
-    for (const s of cleanedSerials) {
-      const devId = generateUUID();
-      const newDev: MSSDevice = {
-        id: devId,
-        serial_number: s,
-        is_serialized: true,
-        quantity: 1,
-        model_id: stock.model_id,
-        purchase_cost: stock.purchase_cost,
-        list_price: stock.list_price,
-        purchase_date: stock.purchase_date,
-        physical_condition: stock.physical_condition,
-        stock_location: stock.stock_location,
-        status: 'AVAILABLE',
-        notes: `تم التعيين والتحويل من مخزون غير مسلسل (الدفعة: ${stock.id})${input.notes ? ' - ' + input.notes : ''}`,
-        created_at: now,
-        updated_at: now,
-        model: stock.model,
-        model_name: stock.model_name,
-        brand: stock.brand,
-        category: stock.category,
-      };
-      convertedDevices.push(newDev);
-    }
-
-    // Adjust remaining non-serialized quantity
-    const remainingQty = currentQty - count;
     let remainingStock: MSSDevice | null = null;
+    let remainingQty = currentQty - count;
 
-    if (remainingQty > 0) {
-      stock.quantity = remainingQty;
-      stock.updated_at = now;
-      cached[stockIndex] = stock;
-      remainingStock = stock;
+    if (isGroupedUnitTarget || stockRowQty === 1) {
+      // Allocate real serial numbers onto individual 1-unit non-serialized records directly
+      const picks = selectUnitsForQuantity({
+        devices: cached,
+        modelId: stock.model_id,
+        branch: stock.stock_location,
+        status: 'AVAILABLE',
+        requestedQty: count,
+        preferredDeviceIds: [stock.id],
+      });
+
+      let serialCursor = 0;
+      for (const pick of picks) {
+        if (!pick.isLegacyBulkRow) {
+          const serial = cleanedSerials[serialCursor++];
+          const targetIdx = cached.findIndex(d => d.id === pick.device.id);
+          if (targetIdx >= 0) {
+            const target = cached[targetIdx];
+            target.serial_number = serial;
+            target.is_serialized = true;
+            target.quantity = 1;
+            target.notes = input.notes?.trim()
+              ? `${target.notes ? target.notes + ' | ' : ''}${input.notes.trim()}`
+              : target.notes;
+            target.updated_at = now;
+            cached[targetIdx] = target;
+            convertedDevices.push(target);
+
+            try {
+              await supabase
+                .from('mss_devices')
+                .update({
+                  serial_number: serial,
+                  is_serialized: true,
+                  quantity: 1,
+                  notes: target.notes,
+                  updated_at: now,
+                })
+                .eq('id', target.id);
+            } catch (err) {
+              console.warn('Supabase update unit serial failed, cached locally:', err);
+            }
+          }
+        } else {
+          // Legacy multi-quantity row partial/full split
+          const sliceSerials = cleanedSerials.slice(serialCursor, serialCursor + pick.takeQty);
+          serialCursor += pick.takeQty;
+          for (const s of sliceSerials) {
+            const devId = generateUUID();
+            const newDev: MSSDevice = {
+              id: devId,
+              serial_number: s,
+              is_serialized: true,
+              quantity: 1,
+              model_id: pick.device.model_id,
+              purchase_cost: pick.device.purchase_cost,
+              list_price: pick.device.list_price,
+              purchase_date: pick.device.purchase_date,
+              physical_condition: pick.device.physical_condition,
+              stock_location: pick.device.stock_location,
+              status: 'AVAILABLE',
+              notes: `تم التعيين والتحويل من مخزون غير مسلسل (الدفعة: ${pick.device.id})${input.notes ? ' - ' + input.notes : ''}`,
+              created_at: now,
+              updated_at: now,
+              model: pick.device.model,
+              model_name: pick.device.model_name,
+              brand: pick.device.brand,
+              category: pick.device.category,
+            };
+            convertedDevices.push(newDev);
+            try {
+              await supabase.from('mss_devices').insert({
+                id: newDev.id,
+                serial_number: newDev.serial_number,
+                is_serialized: true,
+                quantity: 1,
+                model_id: newDev.model_id,
+                purchase_cost: newDev.purchase_cost,
+                list_price: newDev.list_price,
+                purchase_date: newDev.purchase_date,
+                physical_condition: newDev.physical_condition,
+                stock_location: newDev.stock_location,
+                status: newDev.status,
+                notes: newDev.notes,
+              });
+            } catch (err) {
+              console.warn('Supabase insert converted legacy serial failed:', err);
+            }
+          }
+          cached.unshift(...convertedDevices.slice(-sliceSerials.length));
+          const pIdx = cached.findIndex(d => d.id === pick.device.id);
+          if (pIdx >= 0) {
+            const left = getUnitQuantity(pick.device) - pick.takeQty;
+            if (left > 0) {
+              cached[pIdx].quantity = left;
+              cached[pIdx].updated_at = now;
+              remainingStock = cached[pIdx];
+              try {
+                await supabase.from('mss_devices').update({ quantity: left, updated_at: now }).eq('id', pick.device.id);
+              } catch {}
+            } else {
+              cached.splice(pIdx, 1);
+              addDeletedDeviceId(pick.device.id);
+              try {
+                await supabase.from('mss_devices').delete().eq('id', pick.device.id);
+              } catch {}
+            }
+          }
+        }
+      }
+
+      if (!remainingStock && remainingQty > 0) {
+        remainingStock =
+          cached.find(
+            d =>
+              d.model_id === stock.model_id &&
+              d.stock_location === stock.stock_location &&
+              d.status === 'AVAILABLE' &&
+              !isSerializedDevice(d)
+          ) || null;
+      }
+      saveCachedDevices(cached);
     } else {
-      // All units in this batch were converted
-      cached.splice(stockIndex, 1);
-      addDeletedDeviceId(stock.id);
-      remainingStock = null;
-    }
+      // Pure legacy single multi-quantity row
+      for (const s of cleanedSerials) {
+        const devId = generateUUID();
+        const newDev: MSSDevice = {
+          id: devId,
+          serial_number: s,
+          is_serialized: true,
+          quantity: 1,
+          model_id: stock.model_id,
+          purchase_cost: stock.purchase_cost,
+          list_price: stock.list_price,
+          purchase_date: stock.purchase_date,
+          physical_condition: stock.physical_condition,
+          stock_location: stock.stock_location,
+          status: 'AVAILABLE',
+          notes: `تم التعيين والتحويل من مخزون غير مسلسل (الدفعة: ${stock.id})${input.notes ? ' - ' + input.notes : ''}`,
+          created_at: now,
+          updated_at: now,
+          model: stock.model,
+          model_name: stock.model_name,
+          brand: stock.brand,
+          category: stock.category,
+        };
+        convertedDevices.push(newDev);
+      }
 
-    // Insert newly serialized units
-    cached.unshift(...convertedDevices);
-    saveCachedDevices(cached);
+      if (remainingQty > 0) {
+        stock.quantity = remainingQty;
+        stock.updated_at = now;
+        cached[stockIndex] = stock;
+        remainingStock = stock;
+      } else {
+        cached.splice(stockIndex, 1);
+        addDeletedDeviceId(stock.id);
+        remainingStock = null;
+      }
+
+      cached.unshift(...convertedDevices);
+      saveCachedDevices(cached);
+
+      try {
+        for (const d of convertedDevices) {
+          await supabase.from('mss_devices').insert({
+            id: d.id,
+            serial_number: d.serial_number,
+            is_serialized: true,
+            quantity: 1,
+            model_id: d.model_id,
+            purchase_cost: d.purchase_cost,
+            list_price: d.list_price,
+            purchase_date: d.purchase_date,
+            physical_condition: d.physical_condition,
+            stock_location: d.stock_location,
+            status: d.status,
+            notes: d.notes,
+          });
+        }
+        if (remainingQty > 0) {
+          await supabase.from('mss_devices').update({ quantity: remainingQty, updated_at: now }).eq('id', stock.id);
+        } else {
+          await supabase.from('mss_devices').delete().eq('id', stock.id);
+        }
+      } catch (err) {
+        console.warn('Supabase assign serials failed, cached locally:', err);
+      }
+    }
 
     // Record in inventory movement history / audit trail
     const movements = getCachedMovements();
@@ -701,7 +896,7 @@ export const mssInventoryService = {
         to_location: stock.stock_location,
         movement_date: now,
         movement_status: 'COMPLETED',
-        notes: `تحويل من مخزون مجمع غير مسلسل (الدفعة: ${stock.id}) وتعيين سيريال (${dev.serial_number})`,
+        notes: `تعيين سيريال (${dev.serial_number}) لوحدة غير مسلسلة`,
         created_at: now,
         model_name: dev.model_name,
         brand: dev.brand,
@@ -725,38 +920,13 @@ export const mssInventoryService = {
     }
     saveCachedMovements(movements);
 
-    // Supabase sync & logging
-    try {
-      for (const d of convertedDevices) {
-        await supabase.from('mss_devices').insert({
-          id: d.id,
-          serial_number: d.serial_number,
-          is_serialized: true,
-          quantity: 1,
-          model_id: d.model_id,
-          purchase_cost: d.purchase_cost,
-          list_price: d.list_price,
-          purchase_date: d.purchase_date,
-          physical_condition: d.physical_condition,
-          stock_location: d.stock_location,
-          status: d.status,
-          notes: d.notes,
-        });
-      }
-      if (remainingQty > 0) {
-        await supabase.from('mss_devices').update({ quantity: remainingQty, updated_at: now }).eq('id', stock.id);
-      } else {
-        await supabase.from('mss_devices').delete().eq('id', stock.id);
-      }
-    } catch (err) {
-      console.warn('Supabase assign serials failed, cached locally:', err);
-    }
-
     // Outbox operation
     mssSyncService
       .queueOperation(
         'DEVICE_ADD',
         {
+          is_bulk_batch: true,
+          units: convertedDevices,
           convertedCount: count,
           remainingQty,
           serials: cleanedSerials,
@@ -930,8 +1100,21 @@ export const mssInventoryService = {
     const now = new Date().toISOString();
     const movementId = generateUUID();
 
-    const deviceQty = device.quantity && device.quantity > 0 ? device.quantity : 1;
-    const isSerialized = Boolean(device.serial_number && device.is_serialized !== false);
+    const deviceQty = getUnitQuantity(device);
+    const isSerialized = isSerializedDevice(device);
+    const groupNonSerAvailable = isSerialized
+      ? 1
+      : cached
+          .filter(
+            d =>
+              d.model_id === device.model_id &&
+              d.stock_location === fromLocation &&
+              d.status === 'AVAILABLE' &&
+              !isSerializedDevice(d)
+          )
+          .reduce((s, d) => s + getUnitQuantity(d), 0);
+
+    const effectiveAvailableQty = isSerialized ? 1 : Math.max(deviceQty, groupNonSerAvailable);
     const transferQty = isSerialized
       ? 1
       : (input.quantity !== undefined && input.quantity > 0 ? Math.floor(input.quantity) : deviceQty);
@@ -940,11 +1123,9 @@ export const mssInventoryService = {
       throw new Error('كمية النقل يجب أن تكون رقماً صحيحاً أكبر من صفر');
     }
 
-    if (transferQty > deviceQty) {
-      throw new Error(`الكمية المراد نقلها (${transferQty}) أكبر من الكمية المتاحة (${deviceQty})`);
+    if (transferQty > effectiveAvailableQty) {
+      throw new Error(`الكمية المراد نقلها (${transferQty}) أكبر من الكمية المتاحة (${effectiveAvailableQty})`);
     }
-
-    const isPartialBulkTransfer = !isSerialized && transferQty < deviceQty;
 
     const newMovement: MSSDeviceMovement = {
       id: movementId,
@@ -960,87 +1141,104 @@ export const mssInventoryService = {
       brand: device.brand,
     };
 
-    if (isPartialBulkTransfer) {
-      // Deduct from source bulk lot
-      device.quantity = deviceQty - transferQty;
-      device.updated_at = now;
-      cached[deviceIndex] = device;
+    const movedUnitIds: string[] = [];
 
-      try {
-        await supabase
-          .from('mss_devices')
-          .update({ quantity: device.quantity, updated_at: now })
-          .eq('id', device.id);
-      } catch (err) {
-        console.warn('Supabase update source bulk device failed, recorded locally:', err);
-      }
+    if (!isSerialized) {
+      const picks = selectUnitsForQuantity({
+        devices: cached,
+        modelId: device.model_id,
+        branch: fromLocation,
+        status: 'AVAILABLE',
+        requestedQty: transferQty,
+        preferredDeviceIds: [device.id],
+      });
 
-      // Check if destination has existing bulk device of same model
-      const destIndex = cached.findIndex(
-        d => d.model_id === device.model_id &&
-             d.stock_location === toLocation &&
-             (!d.is_serialized || !d.serial_number) &&
-             d.status === 'AVAILABLE'
-      );
+      for (const pick of picks) {
+        const pickIdx = cached.findIndex(d => d.id === pick.device.id);
+        if (pickIdx < 0) continue;
 
-      if (destIndex >= 0) {
-        const destDevice = cached[destIndex];
-        destDevice.quantity = (destDevice.quantity || 1) + transferQty;
-        destDevice.updated_at = now;
-        cached[destIndex] = destDevice;
-        try {
-          await supabase
-            .from('mss_devices')
-            .update({ quantity: destDevice.quantity, updated_at: now })
-            .eq('id', destDevice.id);
-        } catch (err) {
-          console.warn('Supabase update dest bulk device failed, recorded locally:', err);
-        }
-      } else {
-        const newDestDevice: MSSDevice = {
-          id: generateUUID(),
-          serial_number: null,
-          is_serialized: false,
-          quantity: transferQty,
-          model_id: device.model_id,
-          purchase_cost: device.purchase_cost,
-          list_price: device.list_price,
-          purchase_date: device.purchase_date,
-          physical_condition: device.physical_condition,
-          stock_location: toLocation,
-          status: 'AVAILABLE',
-          notes: `تحويل جزئي (${transferQty} وحدة) من ${fromLocation}`,
-          created_at: now,
-          updated_at: now,
-          _synced: false,
-          model: device.model,
-          model_name: device.model_name,
-          brand: device.brand,
-          category: device.category,
-        };
-        cached.unshift(newDestDevice);
-        try {
-          await supabase.from('mss_devices').insert({
-            id: newDestDevice.id,
-            serial_number: null,
-            is_serialized: false,
-            quantity: newDestDevice.quantity,
-            model_id: newDestDevice.model_id,
-            purchase_cost: newDestDevice.purchase_cost,
-            list_price: newDestDevice.list_price,
-            purchase_date: newDestDevice.purchase_date,
-            physical_condition: newDestDevice.physical_condition,
-            stock_location: newDestDevice.stock_location,
-            status: newDestDevice.status,
-            notes: newDestDevice.notes,
-          });
-          newDestDevice._synced = true;
-        } catch (err) {
-          console.warn('Supabase insert dest bulk device failed, cached locally:', err);
+        if (!pick.isLegacyBulkRow || pick.takeQty === getUnitQuantity(pick.device)) {
+          // Move the unit (or entire legacy lot) atomically to toLocation
+          cached[pickIdx].stock_location = toLocation;
+          cached[pickIdx].updated_at = now;
+          movedUnitIds.push(pick.device.id);
+          try {
+            await supabase
+              .from('mss_devices')
+              .update({ stock_location: toLocation, updated_at: now })
+              .eq('id', pick.device.id);
+          } catch (err) {
+            console.warn('Supabase transfer unit failed, recorded locally:', err);
+          }
+        } else {
+          // Partial transfer out of a legacy multi-quantity lot: decrement legacy lot & create destination individual units
+          const remainingLegacy = getUnitQuantity(pick.device) - pick.takeQty;
+          cached[pickIdx].quantity = remainingLegacy;
+          cached[pickIdx].updated_at = now;
+          try {
+            await supabase
+              .from('mss_devices')
+              .update({ quantity: remainingLegacy, updated_at: now })
+              .eq('id', pick.device.id);
+          } catch (err) {
+            console.warn('Supabase update source legacy bulk device failed:', err);
+          }
+
+          const transferBatchId = generateUUID();
+          const newDestUnits: MSSDevice[] = [];
+          for (let i = 0; i < pick.takeQty; i++) {
+            const uid = generateUUID();
+            movedUnitIds.push(uid);
+            newDestUnits.push({
+              id: uid,
+              serial_number: null,
+              is_serialized: false,
+              quantity: 1,
+              batch_id: transferBatchId,
+              model_id: pick.device.model_id,
+              purchase_cost: pick.device.purchase_cost,
+              list_price: pick.device.list_price,
+              purchase_date: pick.device.purchase_date,
+              physical_condition: pick.device.physical_condition,
+              stock_location: toLocation,
+              status: 'AVAILABLE',
+              notes: `تحويل جزئي (${pick.takeQty} وحدة) من ${fromLocation}`,
+              created_at: now,
+              updated_at: now,
+              _synced: false,
+              model: pick.device.model,
+              model_name: pick.device.model_name,
+              brand: pick.device.brand,
+              category: pick.device.category,
+            });
+          }
+          cached.unshift(...newDestUnits);
+          try {
+            await supabase.from('mss_devices').insert(
+              newDestUnits.map(u => ({
+                id: u.id,
+                serial_number: null,
+                is_serialized: false,
+                quantity: 1,
+                model_id: u.model_id,
+                purchase_cost: u.purchase_cost,
+                list_price: u.list_price,
+                purchase_date: u.purchase_date,
+                physical_condition: u.physical_condition,
+                stock_location: u.stock_location,
+                status: u.status,
+                notes: u.notes,
+              }))
+            );
+            newDestUnits.forEach(u => (u._synced = true));
+          } catch (err) {
+            console.warn('Supabase insert dest transferred units failed, cached locally:', err);
+          }
         }
       }
     } else {
-      // Full transfer of device (serialized or whole bulk lot)
+      // Full transfer of serialized unit
+      movedUnitIds.push(device.id);
       try {
         const { data: rpcData, error: rpcError } = await supabase.rpc('transfer_mss_device', {
           p_device_id: device.id,
@@ -1098,7 +1296,7 @@ export const mssInventoryService = {
     mssSyncService
       .queueOperation(
         'DEVICE_TRANSFER',
-        newMovement,
+        { ...newMovement, transferred_unit_ids: movedUnitIds },
         device.serial_number
           ? `نقل جهاز بالسيريال (${newMovement.serial_number}) من (${newMovement.from_location}) إلى (${newMovement.to_location})`
           : `نقل مخزون مجمع (${transferQty} وحدة) من (${newMovement.from_location}) إلى (${newMovement.to_location})`,
@@ -1154,13 +1352,20 @@ export const mssInventoryService = {
            d.status === 'AVAILABLE'
     );
 
+    const matchingNonSer = matching.filter(d => !isSerializedDevice(d));
+    const targetDev = input.device_id ? cached.find(d => d.id === input.device_id) : undefined;
+    if (input.device_id && !targetDev) throw new Error('الجهاز المحدد غير موجود');
+
+    const isSpecificSerialized = Boolean(targetDev && isSerializedDevice(targetDev));
+    const isSpecificLegacyBulk = Boolean(targetDev && !isSerializedDevice(targetDev) && getUnitQuantity(targetDev) > 1);
+
     let currentAvailableQty = 0;
-    if (input.device_id) {
-      const dev = cached.find(d => d.id === input.device_id);
-      if (!dev) throw new Error('الجهاز المحدد غير موجود');
-      currentAvailableQty = dev.quantity && dev.quantity > 0 ? dev.quantity : 1;
+    if (isSpecificSerialized || isSpecificLegacyBulk) {
+      currentAvailableQty = getUnitQuantity(targetDev!);
+    } else if (input.device_id && targetDev) {
+      currentAvailableQty = matchingNonSer.reduce((sum, d) => sum + getUnitQuantity(d), 0);
     } else {
-      currentAvailableQty = matching.reduce((sum, d) => sum + (d.quantity && d.quantity > 0 ? d.quantity : 1), 0);
+      currentAvailableQty = matching.reduce((sum, d) => sum + getUnitQuantity(d), 0);
     }
 
     const delta = targetQty - currentAvailableQty;
@@ -1168,9 +1373,9 @@ export const mssInventoryService = {
       throw new Error(`الكمية المصححة مطابقة للرصيد الفعلي الحالي (${currentAvailableQty})، لا يوجد تغيير لتطبيقه.`);
     }
 
-    // Apply adjustment to stock items
-    if (input.device_id) {
-      const dev = cached.find(d => d.id === input.device_id)!;
+    // Apply adjustment cleanly using unit-level semantics for new units, preserving legacy row behavior
+    if (isSpecificSerialized || isSpecificLegacyBulk) {
+      const dev = targetDev!;
       dev.quantity = targetQty;
       if (targetQty === 0) {
         dev.status = 'SOLD';
@@ -1184,40 +1389,27 @@ export const mssInventoryService = {
       } catch (err) {
         console.warn('Supabase update device on adjustment failed, recorded locally:', err);
       }
-    } else {
-      // Find bulk item first
-      const bulkDev = matching.find(d => !d.is_serialized || !d.serial_number);
-      if (bulkDev) {
-        const prevBulkQty = bulkDev.quantity && bulkDev.quantity > 0 ? bulkDev.quantity : 1;
-        const newBulkQty = Math.max(0, prevBulkQty + delta);
-        bulkDev.quantity = newBulkQty;
-        if (newBulkQty === 0 && targetQty === 0) {
-          bulkDev.status = 'SOLD';
-        }
-        bulkDev.updated_at = now;
-        try {
-          await supabase
-            .from('mss_devices')
-            .update({ quantity: newBulkQty, status: bulkDev.status, updated_at: now })
-            .eq('id', bulkDev.id);
-        } catch (err) {
-          console.warn('Supabase update bulk device on adjustment failed, recorded locally:', err);
-        }
-      } else if (delta > 0) {
-        // Create new bulk device record with the delta quantity
-        const newBulkDevice: MSSDevice = {
+    } else if (delta > 0) {
+      // Positive adjustment creates `delta` individual 1-unit non-serialized records
+      const adjBatchId = generateUUID();
+      const baseCost = targetDev?.purchase_cost ?? matching[0]?.purchase_cost ?? (resolveModelCostPrice(model) ?? 0);
+      const baseListPrice = targetDev?.list_price ?? matching[0]?.list_price ?? 0;
+      const newUnits: MSSDevice[] = [];
+      for (let i = 0; i < delta; i++) {
+        newUnits.push({
           id: generateUUID(),
           serial_number: null,
           is_serialized: false,
-          quantity: delta,
+          quantity: 1,
+          batch_id: adjBatchId,
           model_id: input.model_id,
-          purchase_cost: matching[0]?.purchase_cost ?? (resolveModelCostPrice(model) ?? 0),
-          list_price: matching[0]?.list_price ?? 0,
+          purchase_cost: baseCost,
+          list_price: baseListPrice,
           purchase_date: getTodayLocalDateString(),
           physical_condition: 'فرز أول ممتاز',
           stock_location: input.stock_location,
           status: 'AVAILABLE',
-          notes: `[تصحيح رصيد مخزون]: إضافة ${delta} وحدة. السبب: ${input.reason.trim()}`,
+          notes: `[تصحيح رصيد مخزون]: إضافة ${delta} وحدة. ${input.reason?.trim() ? `السبب: ${input.reason.trim()}` : ''}`.trim(),
           created_at: now,
           updated_at: now,
           _synced: false,
@@ -1225,42 +1417,68 @@ export const mssInventoryService = {
           model_name: model.model_name,
           brand: model.brand,
           category: model.category,
-        };
-        cached.unshift(newBulkDevice);
-        try {
-          await supabase.from('mss_devices').insert({
-            id: newBulkDevice.id,
+        });
+      }
+      cached.unshift(...newUnits);
+      try {
+        await supabase.from('mss_devices').insert(
+          newUnits.map(u => ({
+            id: u.id,
             serial_number: null,
             is_serialized: false,
-            quantity: newBulkDevice.quantity,
-            model_id: newBulkDevice.model_id,
-            purchase_cost: newBulkDevice.purchase_cost,
-            list_price: newBulkDevice.list_price,
-            purchase_date: newBulkDevice.purchase_date,
-            physical_condition: newBulkDevice.physical_condition,
-            stock_location: newBulkDevice.stock_location,
-            status: newBulkDevice.status,
-            notes: newBulkDevice.notes,
-          });
-          newBulkDevice._synced = true;
-        } catch (err) {
-          console.warn('Supabase insert adjusted bulk device failed, cached locally:', err);
-        }
-      } else if (delta < 0) {
-        // Only serialized units exist and reduction is requested: mark excess units as RETURNED
-        const countToArchive = Math.min(matching.length, Math.abs(delta));
-        const toArchive = matching.slice(0, countToArchive);
-        for (const dev of toArchive) {
-          dev.status = 'RETURNED';
-          dev.notes = (dev.notes ? dev.notes + ' | ' : '') + `[تصحيح رصيد: استبعاد وحدة. السبب: ${input.reason.trim()}]`;
-          dev.updated_at = now;
+            quantity: 1,
+            model_id: u.model_id,
+            purchase_cost: u.purchase_cost,
+            list_price: u.list_price,
+            purchase_date: u.purchase_date,
+            physical_condition: u.physical_condition,
+            stock_location: u.stock_location,
+            status: u.status,
+            notes: u.notes,
+          }))
+        );
+        newUnits.forEach(u => (u._synced = true));
+      } catch (err) {
+        console.warn('Supabase insert adjusted units failed, cached locally:', err);
+      }
+    } else if (delta < 0) {
+      // Negative adjustment removes/archives exact count from non-serialized units (or legacy bulk / serialized)
+      const countToReduce = Math.abs(delta);
+      const picks =
+        matchingNonSer.length > 0
+          ? selectUnitsForQuantity({
+              devices: cached,
+              modelId: input.model_id,
+              branch: input.stock_location,
+              status: 'AVAILABLE',
+              requestedQty: countToReduce,
+              preferredDeviceIds: targetDev ? [targetDev.id] : undefined,
+            })
+          : matching.slice(0, countToReduce).map(dev => ({ device: dev, takeQty: 1, isLegacyBulkRow: false }));
+
+      for (const pick of picks) {
+        const idx = cached.findIndex(d => d.id === pick.device.id);
+        if (idx < 0) continue;
+        if (pick.isLegacyBulkRow && pick.takeQty < getUnitQuantity(pick.device)) {
+          const left = getUnitQuantity(pick.device) - pick.takeQty;
+          cached[idx].quantity = left;
+          cached[idx].updated_at = now;
+          try {
+            await supabase.from('mss_devices').update({ quantity: left, updated_at: now }).eq('id', pick.device.id);
+          } catch {}
+        } else {
+          cached[idx].status = 'RETURNED';
+          cached[idx].notes =
+            (cached[idx].notes ? cached[idx].notes + ' | ' : '') +
+            `[تصحيح رصيد: استبعاد وحدة.${input.reason?.trim() ? ` السبب: ${input.reason.trim()}` : ''}]`;
+          cached[idx].updated_at = now;
           try {
             await supabase
               .from('mss_devices')
-              .update({ status: 'RETURNED', notes: dev.notes, updated_at: now })
-              .eq('id', dev.id);
+              .update({ status: 'RETURNED', notes: cached[idx].notes, updated_at: now })
+              .eq('id', pick.device.id);
           } catch (err) {
-            console.warn('Supabase archive serialized unit failed, recorded locally:', err);
+            console.warn('Supabase archive unit on negative adjustment failed:', err);
           }
         }
       }
@@ -1538,16 +1756,20 @@ export const mssInventoryService = {
     const modelMap = new Map(models.map(m => [m.id, m]));
     const groupMap = new Map<string, MSSModelInventorySummary>();
 
-    // Track device IDs present in active invoices so bulk batches sold across multiple invoices
-    // are counted from authoritative invoice line items rather than a single device row snapshot
+    // Track all device/unit IDs covered by active invoices so unit-level SOLD rows
+    // and invoice line items never double-count the same units.
     const invoiceDeviceIds = new Set<string>();
     for (const inv of activeInvoices) {
+      if (inv.device_id) invoiceDeviceIds.add(inv.device_id);
       if (Array.isArray(inv.items) && inv.items.length > 0) {
         for (const it of inv.items) {
           if (it.device_id) invoiceDeviceIds.add(it.device_id);
+          if (Array.isArray(it.allocated_unit_ids)) {
+            for (const uid of it.allocated_unit_ids) {
+              if (uid) invoiceDeviceIds.add(uid);
+            }
+          }
         }
-      } else if (inv.device_id) {
-        invoiceDeviceIds.add(inv.device_id);
       }
     }
 
@@ -1598,7 +1820,7 @@ export const mssInventoryService = {
         acc.reserved_count += qty;
         acc.existing_units += qty;
       } else if (d.status === 'SOLD') {
-        if (isSer || !invoiceDeviceIds.has(d.id)) {
+        if (!invoiceDeviceIds.has(d.id)) {
           acc.sold_count += qty;
           if (d.id) recordedSoldDeviceIds.add(d.id);
         }

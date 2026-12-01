@@ -45,10 +45,18 @@ export interface MSSInstallmentPlanInput {
   notes?: string;
 }
 
+export interface MSSAllocatedUnitSnapshot {
+  device_id: string;
+  unit_cost: number;
+  unit_list_price: number;
+}
+
 export interface MSSInvoiceItem {
   id: string;
   invoice_id: string;
   device_id?: string | null;
+  allocated_unit_ids?: string[];
+  allocated_units?: MSSAllocatedUnitSnapshot[];
   model_id: string;
   serial_number: string | null;
   is_serialized?: boolean;
@@ -162,6 +170,7 @@ export interface MSSReservationItem {
   id: string;
   reservation_id: string;
   device_id?: string | null;
+  allocated_unit_ids?: string[];
   model_id: string;
   serial_number: string | null;
   is_serialized?: boolean;

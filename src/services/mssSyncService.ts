@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase.ts';
 import { desktopAuthService } from './desktopAuthService.ts';
 import { generateUUID, safeStorage } from '../lib/utils.ts';
+import { isMissingUnitSchemaError } from '../lib/mssUnitInventory.ts';
 import type {
   OutboxOperation,
   SyncOperationType,
@@ -565,45 +566,75 @@ export const mssSyncService = {
         } else {
           // No Conflict: Apply to cloud tables if applicable
           if (op.type === 'DEVICE_ADD' && op.payload) {
-            const dev = op.payload;
-            if (dev && dev.id && dev.model_id) {
-              const { error: devErr } = await supabase.from('mss_devices').upsert({
-                id: dev.id,
-                serial_number: dev.serial_number || null,
-                is_serialized: dev.is_serialized !== undefined ? Boolean(dev.is_serialized) : Boolean(dev.serial_number),
-                quantity: dev.quantity && dev.quantity > 0 ? Number(dev.quantity) : 1,
-                model_id: dev.model_id,
-                purchase_cost: dev.purchase_cost,
-                list_price: dev.list_price,
-                purchase_date: dev.purchase_date,
-                physical_condition: dev.physical_condition,
-                stock_location: dev.stock_location,
-                status: dev.status || 'AVAILABLE',
-                notes: dev.notes || null,
-              }, { onConflict: 'id' });
+            const unitsList =
+              Array.isArray(op.payload.units) && op.payload.units.length > 0
+                ? op.payload.units
+                : op.payload.id && op.payload.model_id
+                ? [op.payload]
+                : [];
 
-              if (devErr) {
-                console.error('DEVICE_ADD sync failed:', devErr);
-                throw new Error(`فشلت مزامنة الجهاز (${dev.serial_number || dev.id}): ${devErr.message}`);
+            if (unitsList.length > 0) {
+              const upsertRows = unitsList
+                .filter((u: any) => u && u.id && u.model_id)
+                .map((u: any) => ({
+                  id: u.id,
+                  serial_number: u.serial_number || null,
+                  is_serialized: u.is_serialized !== undefined ? Boolean(u.is_serialized) : Boolean(u.serial_number),
+                  quantity: u.quantity && u.quantity > 0 ? Number(u.quantity) : 1,
+                  ...(u.batch_id ? { batch_id: u.batch_id } : {}),
+                  model_id: u.model_id,
+                  purchase_cost: u.purchase_cost,
+                  list_price: u.list_price,
+                  purchase_date: u.purchase_date,
+                  physical_condition: u.physical_condition,
+                  stock_location: u.stock_location,
+                  status: u.status || 'AVAILABLE',
+                  notes: u.notes || null,
+                }));
+
+              if (upsertRows.length > 0) {
+                let { error: devErr } = await supabase
+                  .from('mss_devices')
+                  .upsert(upsertRows, { onConflict: 'id' });
+
+                if (devErr && isMissingUnitSchemaError(devErr)) {
+                  const fallbackRows = upsertRows.map(({ batch_id: _b, ...rest }: any) => rest);
+                  const retry = await supabase.from('mss_devices').upsert(fallbackRows, { onConflict: 'id' });
+                  devErr = retry.error;
+                }
+
+                if (devErr) {
+                  console.error('DEVICE_ADD sync failed:', devErr);
+                  throw new Error(`فشلت مزامنة إضافة الوحدات: ${devErr.message}`);
+                }
               }
             }
           } else if (op.type === 'DEVICE_TRANSFER' && op.payload) {
             const mov = op.payload;
-            if (mov && mov.device_id && mov.to_location) {
-              const { error: trErr } = await supabase.from('mss_devices').update({
-                stock_location: mov.to_location,
-                updated_at: mov.movement_date || new Date().toISOString(),
-              }).eq('id', mov.device_id);
+            const unitIds: string[] =
+              Array.isArray(mov.transferred_unit_ids) && mov.transferred_unit_ids.length > 0
+                ? mov.transferred_unit_ids
+                : mov && mov.device_id
+                ? [mov.device_id]
+                : [];
 
-              if (trErr) {
-                console.error('DEVICE_TRANSFER sync failed:', trErr);
-                throw new Error(`فشلت مزامنة نقل الجهاز: ${trErr.message}`);
+            if (unitIds.length > 0 && mov.to_location) {
+              for (const uid of unitIds) {
+                const { error: trErr } = await supabase.from('mss_devices').update({
+                  stock_location: mov.to_location,
+                  updated_at: mov.movement_date || new Date().toISOString(),
+                }).eq('id', uid);
+
+                if (trErr) {
+                  console.error('DEVICE_TRANSFER sync failed:', trErr);
+                  throw new Error(`فشلت مزامنة نقل الجهاز: ${trErr.message}`);
+                }
               }
 
               if (mov.id) {
                 await supabase.from('mss_device_movements').upsert({
                   id: mov.id,
-                  device_id: mov.device_id,
+                  device_id: mov.device_id || unitIds[0],
                   serial_number: mov.serial_number || null,
                   from_location: mov.from_location,
                   to_location: mov.to_location,
@@ -735,6 +766,44 @@ export const mssSyncService = {
                       console.error('CRITICAL: Sync mss_invoice_items insert failed:', syncItemsErr);
                     }
                   }
+
+                  // Persist unit-to-invoice-item links cleanly & idempotently
+                  const linkPayloads: any[] = [];
+                  for (const it of inv.items) {
+                    if (!isUUID(it.id)) continue;
+                    const unitSnapshots =
+                      Array.isArray(it.allocated_units) && it.allocated_units.length > 0
+                        ? it.allocated_units
+                        : Array.isArray(it.allocated_unit_ids)
+                        ? it.allocated_unit_ids.map((uid: string) => ({
+                            device_id: uid,
+                            unit_cost: Math.round(((Number(it.cost_snapshot) || 0) / Math.max(1, it.quantity || 1)) * 100) / 100,
+                            unit_list_price: Number(it.unit_price) || 0,
+                          }))
+                        : [];
+
+                    for (const u of unitSnapshots) {
+                      if (isUUID(u.device_id)) {
+                        linkPayloads.push({
+                          invoice_item_id: it.id,
+                          invoice_id: targetInvId,
+                          device_id: u.device_id,
+                          model_id: it.model_id,
+                          unit_cost: Number(u.unit_cost) || 0,
+                          unit_list_price: Number(u.unit_list_price) || 0,
+                          is_active: !Boolean(inv.is_returned),
+                        });
+                      }
+                    }
+                  }
+                  if (linkPayloads.length > 0) {
+                    const { error: linkErr } = await supabase
+                      .from('mss_invoice_item_units')
+                      .upsert(linkPayloads, { onConflict: 'invoice_item_id,device_id' });
+                    if (linkErr && !isMissingUnitSchemaError(linkErr)) {
+                      console.warn('Sync mss_invoice_item_units warning:', linkErr.message);
+                    }
+                  }
                 } catch (itemsErr) {
                   console.warn('Sync invoice items warning:', itemsErr);
                 }
@@ -742,30 +811,49 @@ export const mssSyncService = {
 
               // 4. Synchronize remote inventory quantities/status safely & idempotently
               if (inv._inventory_deducted_remote !== true) {
-                const lineItemsToSync: Array<{ device_id: string; quantity: number; is_serialized?: boolean }> =
-                  Array.isArray(inv.items) && inv.items.length > 0
-                    ? inv.items
-                        .filter((it: any) => it?.device_id && isUUID(it.device_id))
-                        .map((it: any) => ({
-                          device_id: it.device_id,
-                          quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
-                          is_serialized: it.is_serialized,
-                        }))
-                    : inv.device_id && isUUID(inv.device_id)
-                    ? [
-                        {
-                          device_id: inv.device_id,
-                          quantity: Math.max(1, Math.floor(Number(inv.items_count) || 1)),
-                          is_serialized: Boolean(inv.serial_number),
-                        },
-                      ]
-                    : [];
+                const unitEntriesToSync: Array<{
+                  device_id: string;
+                  quantity: number;
+                  is_serialized?: boolean;
+                  is_unit_allocated: boolean;
+                }> = [];
+
+                if (Array.isArray(inv.items) && inv.items.length > 0) {
+                  for (const it of inv.items) {
+                    if (Array.isArray(it?.allocated_unit_ids) && it.allocated_unit_ids.length > 0) {
+                      for (const uid of it.allocated_unit_ids) {
+                        if (isUUID(uid)) {
+                          unitEntriesToSync.push({
+                            device_id: uid,
+                            quantity: 1,
+                            is_serialized: Boolean(it.is_serialized),
+                            is_unit_allocated: true,
+                          });
+                        }
+                      }
+                    } else if (it?.device_id && isUUID(it.device_id)) {
+                      unitEntriesToSync.push({
+                        device_id: it.device_id,
+                        quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+                        is_serialized: it.is_serialized,
+                        is_unit_allocated: false,
+                      });
+                    }
+                  }
+                } else if (inv.device_id && isUUID(inv.device_id)) {
+                  unitEntriesToSync.push({
+                    device_id: inv.device_id,
+                    quantity: Math.max(1, Math.floor(Number(inv.items_count) || 1)),
+                    is_serialized: Boolean(inv.serial_number),
+                    is_unit_allocated: false,
+                  });
+                }
 
                 if (!inv._deducted_remote_map || typeof inv._deducted_remote_map !== 'object') {
                   inv._deducted_remote_map = {};
                 }
 
-                for (const item of lineItemsToSync) {
+                for (const item of unitEntriesToSync) {
                   if (inv._deducted_remote_map[item.device_id] === true) {
                     continue;
                   }
@@ -788,29 +876,31 @@ export const mssSyncService = {
 
                   const isSerialized = Boolean(remoteDev.is_serialized && remoteDev.serial_number);
 
-                  // Legacy outbox safety: if invoice was already created online prior to sync and item is bulk stock,
-                  // confirmSale already performed the quantity deduction remotely; never overwrite the batch as SOLD.
+                  // Legacy outbox safety: if invoice was already created online prior to sync and item is multi-qty legacy lot
                   if (
+                    !item.is_unit_allocated &&
                     alreadyExistedInCloudBeforeSync &&
                     inv._deducted_remote_map[item.device_id] === undefined &&
-                    !isSerialized
+                    !isSerialized &&
+                    Number(remoteDev.quantity || 1) > 1
                   ) {
                     inv._deducted_remote_map[item.device_id] = true;
                     saveCachedOutbox(outbox);
                     continue;
                   }
 
-                  if (isSerialized) {
+                  if (isSerialized || item.is_unit_allocated || Number(remoteDev.quantity || 1) <= 1) {
                     if (remoteDev.status !== 'SOLD') {
                       const { error: devErr } = await supabase
                         .from('mss_devices')
                         .update({
                           status: 'SOLD',
+                          quantity: 1,
                           updated_at: new Date().toISOString(),
                         })
                         .eq('id', item.device_id);
                       if (devErr) {
-                        throw new Error(`فشل تحديث حالة الجهاز المسلسل أثناء المزامنة: ${devErr.message}`);
+                        throw new Error(`فشل تحديث حالة الوحدة المباعة أثناء المزامنة: ${devErr.message}`);
                       }
                     }
                   } else if (remoteDev.status !== 'SOLD') {

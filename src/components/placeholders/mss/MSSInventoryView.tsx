@@ -14,9 +14,12 @@ import { useNotification } from '@/context/NotificationContext';
 import { usePageRefresh } from '@/context/PageRefreshContext';
 import { mssInventoryService } from '@/services/mssInventoryService';
 import { mssCatalogService } from '@/services/mssCatalogService';
+import { mssCommerceService } from '@/services/mssCommerceService';
 import { formatCurrency, formatDate, cn } from '@/lib/utils';
 import { getTodayLocalDateString } from '@/lib/dateValidation';
 import { resolveModelCostPrice } from '@/lib/mssPricing';
+import { buildInventoryDisplayRows, type InventoryDisplayRow } from '@/lib/mssUnitInventory';
+import type { MSSInvoice } from '@/types/mssCommerce';
 import type {
   MSSDevice,
   MSSDeviceStatus,
@@ -79,6 +82,7 @@ export const MSSInventoryView: React.FC = () => {
 
   // Data states
   const [devices, setDevices] = useState<MSSDevice[]>([]);
+  const [invoices, setInvoices] = useState<MSSInvoice[]>([]);
   const [catalogModels, setCatalogModels] = useState<MSSCatalogModel[]>([]);
   const [systemStores, setSystemStores] = useState<SystemStore[]>([]);
   const [summary, setSummary] = useState<MSSInventorySummary | null>(null);
@@ -111,7 +115,7 @@ export const MSSInventoryView: React.FC = () => {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState<boolean>(false);
 
   // Active / Selected device
-  const [selectedDevice, setSelectedDevice] = useState<MSSDevice | null>(null);
+  const [selectedDevice, setSelectedDevice] = useState<InventoryDisplayRow | null>(null);
   const [deviceHistory, setDeviceHistory] = useState<MSSDeviceMovement[]>([]);
   const [isHistoryLoading, setIsHistoryLoading] = useState<boolean>(false);
 
@@ -203,8 +207,9 @@ export const MSSInventoryView: React.FC = () => {
   const loadData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [devList, modelsList, sum, stores, modSummaries, crossSummaries] = await Promise.all([
+      const [devList, invList, modelsList, sum, stores, modSummaries, crossSummaries] = await Promise.all([
         mssInventoryService.getDevices(),
+        mssCommerceService.getInvoices().catch(() => [] as MSSInvoice[]),
         mssCatalogService.getModels(),
         mssInventoryService.getInventorySummary(),
         mssOperationalService.getStores({ includeArchived: false }),
@@ -212,6 +217,7 @@ export const MSSInventoryView: React.FC = () => {
         mssInventoryService.getModelStockQuantitySummary(),
       ]);
       setDevices(devList);
+      setInvoices(invList);
       setCatalogModels(modelsList);
       setSummary(sum);
       setSystemStores(stores);
@@ -247,16 +253,36 @@ export const MSSInventoryView: React.FC = () => {
     return systemStores.map(s => s.name);
   }, [systemStores]);
 
+  // Unified display rows: non-serialized units aggregated per branch/status, SOLD grouped by invoice item
+  const displayDevices = useMemo<InventoryDisplayRow[]>(() => {
+    return buildInventoryDisplayRows(devices, invoices);
+  }, [devices, invoices]);
+
+  // Expand checked grouped rows into their underlying internal unit IDs for multi-unit transfer
+  const resolveSelectedUnitIds = useCallback(() => {
+    const unitIds: string[] = [];
+    for (const selId of selectedDeviceIds) {
+      const displayRow = displayDevices.find(d => d.id === selId);
+      if (displayRow && Array.isArray(displayRow._unitIds) && displayRow._unitIds.length > 0) {
+        unitIds.push(...displayRow._unitIds);
+      } else {
+        unitIds.push(selId);
+      }
+    }
+    return Array.from(new Set(unitIds));
+  }, [selectedDeviceIds, displayDevices]);
+
   // Bulk Transfer Handlers
   const handleOpenBulkTransfer = () => {
     if (selectedDeviceIds.length === 0) return;
-    const selectedDevs = devices.filter(d => selectedDeviceIds.includes(d.id));
+    const expandedUnitIds = resolveSelectedUnitIds();
+    const selectedDevs = devices.filter(d => expandedUnitIds.includes(d.id));
     const firstLoc = selectedDevs[0]?.stock_location || (systemStores[0]?.name || '');
     setWizardSource(firstLoc);
     const otherStore =
       systemStores.find(s => s.name !== firstLoc)?.name || '';
     setWizardDest(otherStore);
-    setWizardNotes(`تحويل دفعة أجهزة (${selectedDeviceIds.length} جهاز)`);
+    setWizardNotes(`تحويل دفعة أجهزة (${expandedUnitIds.length} جهاز)`);
     setWizardPreview(null);
     setWizardResult(null);
     setWizardStep(1);
@@ -273,11 +299,12 @@ export const MSSInventoryView: React.FC = () => {
       return;
     }
     try {
+      const expandedUnitIds = resolveSelectedUnitIds();
       const preview = await mssOperationalService.previewInventoryTransfer({
         sourceLocation: wizardSource,
         destinationLocation: wizardDest,
         transferType: 'SELECTED',
-        deviceIds: selectedDeviceIds,
+        deviceIds: expandedUnitIds,
       });
       setWizardPreview(preview);
       setWizardStep(2);
@@ -477,17 +504,27 @@ export const MSSInventoryView: React.FC = () => {
     setIsSubmitting(true);
     setFormError('');
     try {
-      await mssInventoryService.updateDevice(selectedDevice.id, {
-        serial_number: formSerial.trim() || null,
-        model_id: formModelId,
-        purchase_cost: Number(formCost) || 0,
-        list_price: Number(formListPrice) || 0,
-        purchase_date: formPurchaseDate,
-        physical_condition: formCondition.trim(),
-        stock_location: formLocation,
-        status: formStatus,
-        notes: formNotes.trim() || undefined,
-      });
+      const targetIds =
+        Array.isArray(selectedDevice._unitIds) &&
+        selectedDevice._unitIds.length > 0 &&
+        selectedDevice.status !== 'SOLD'
+          ? selectedDevice._unitIds
+          : [selectedDevice.id];
+
+      const isMultiUnitGroup = targetIds.length > 1;
+      for (const targetId of targetIds) {
+        await mssInventoryService.updateDevice(targetId, {
+          serial_number: isMultiUnitGroup ? undefined : formSerial.trim() || null,
+          model_id: formModelId,
+          purchase_cost: Number(formCost) || 0,
+          list_price: Number(formListPrice) || 0,
+          purchase_date: formPurchaseDate,
+          physical_condition: formCondition.trim(),
+          stock_location: formLocation,
+          status: formStatus,
+          notes: formNotes.trim() || undefined,
+        });
+      }
 
       showNotification({
         type: 'success',
@@ -796,7 +833,12 @@ export const MSSInventoryView: React.FC = () => {
     setIsDetailsModalOpen(true);
     setIsHistoryLoading(true);
     try {
-      const history = await mssInventoryService.getDeviceHistory(device.id);
+      const lookupId =
+        Array.isArray((device as InventoryDisplayRow)._unitIds) &&
+        (device as InventoryDisplayRow)._unitIds!.length > 0
+          ? (device as InventoryDisplayRow)._unitIds![0]
+          : device.id;
+      const history = await mssInventoryService.getDeviceHistory(lookupId);
       setDeviceHistory(history);
     } catch (err) {
       console.warn('Failed to load device history:', err);
@@ -818,11 +860,21 @@ export const MSSInventoryView: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      await mssInventoryService.deleteDevice(selectedDevice.id);
+      const targetIds =
+        Array.isArray(selectedDevice._unitIds) &&
+        selectedDevice._unitIds.length > 0 &&
+        selectedDevice.status !== 'SOLD'
+          ? selectedDevice._unitIds
+          : [selectedDevice.id];
+      for (const targetId of targetIds) {
+        await mssInventoryService.deleteDevice(targetId);
+      }
       showNotification({
         type: 'success',
         title: 'تم الحذف',
-        message: `تم حذف الجهاز (${selectedDevice.serial_number}) من سجلات المخزون`,
+        message: selectedDevice.serial_number
+          ? `تم حذف الجهاز (${selectedDevice.serial_number}) من سجلات المخزون`
+          : `تم حذف ${targetIds.length} وحدة (${selectedDevice.model_name || 'بدون سيريال'}) من سجلات المخزون`,
       });
       setIsDeleteModalOpen(false);
       await loadData();
@@ -837,20 +889,21 @@ export const MSSInventoryView: React.FC = () => {
     }
   };
 
-  // Filtered devices: Sold devices are visually de-emphasized and partitioned to the bottom (Requirement 1)
+  // Filtered display rows: Sold items are grouped per invoice item & partitioned to bottom
   const filteredDevices = useMemo(() => {
-    const list = devices.filter(d => {
+    const list = displayDevices.filter(d => {
       if (locationFilter !== 'ALL' && d.stock_location !== locationFilter) return false;
       if (statusFilter !== 'ALL' && d.status !== statusFilter) return false;
       if (categoryFilter !== 'ALL' && d.category !== categoryFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
         const matchSerial = Boolean(d.serial_number?.toLowerCase().includes(q));
+        const matchInvoice = Boolean(d._invoiceNumber?.toLowerCase().includes(q));
         const matchModel = d.model_name?.toLowerCase().includes(q);
         const matchBrand = d.brand?.toLowerCase().includes(q);
         const matchCondition = d.physical_condition?.toLowerCase().includes(q);
         const matchNotes = d.notes?.toLowerCase().includes(q);
-        if (!matchSerial && !matchModel && !matchBrand && !matchCondition && !matchNotes) {
+        if (!matchSerial && !matchInvoice && !matchModel && !matchBrand && !matchCondition && !matchNotes) {
           return false;
         }
       }
@@ -858,8 +911,8 @@ export const MSSInventoryView: React.FC = () => {
     });
 
     // Stable partition: non-sold first, sold at the bottom
-    const nonSold: MSSDevice[] = [];
-    const sold: MSSDevice[] = [];
+    const nonSold: InventoryDisplayRow[] = [];
+    const sold: InventoryDisplayRow[] = [];
     for (const d of list) {
       if (d.status === 'SOLD') {
         sold.push(d);
@@ -868,7 +921,7 @@ export const MSSInventoryView: React.FC = () => {
       }
     }
     return [...nonSold, ...sold];
-  }, [devices, locationFilter, statusFilter, categoryFilter, searchQuery]);
+  }, [displayDevices, locationFilter, statusFilter, categoryFilter, searchQuery]);
 
   // Filtered model summaries
   const filteredModelSummaries = useMemo(() => {
@@ -902,13 +955,13 @@ export const MSSInventoryView: React.FC = () => {
   }, [filteredModelSummaries, modelsPage]);
 
   // Table Columns
-  const columns: Column<MSSDevice>[] = [
+  const columns: Column<InventoryDisplayRow>[] = [
     {
       key: 'select',
       header: 'تحديد',
       align: 'center',
       className: 'w-10 min-w-[40px] max-w-[40px] text-center px-1',
-      render: (item: MSSDevice) => {
+      render: (item: InventoryDisplayRow) => {
         const isEligible = item.status === 'AVAILABLE';
         const isChecked = selectedDeviceIds.includes(item.id);
         return (
@@ -935,45 +988,59 @@ export const MSSInventoryView: React.FC = () => {
       align: 'right',
       nowrap: true,
       className: 'w-44 min-w-[150px] max-w-[180px] px-2',
-      render: (item: MSSDevice) => (
+      render: (item: InventoryDisplayRow) => (
         item.serial_number ? (
-          <div className="flex items-center gap-1.5 justify-start">
-            <span
-              className="font-mono text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200/70 px-2 py-0.5 rounded border border-slate-300 tracking-tight select-all tabular-nums truncate max-w-[140px] block"
-              title={item.serial_number}
-            >
-              {item.serial_number}
-            </span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleCopySerial(item.serial_number!);
-              }}
-              title="نسخ السيريال"
-              className="text-slate-400 hover:text-slate-800 p-1 rounded hover:bg-slate-200 transition-colors shrink-0"
-            >
-              {copiedSerial === item.serial_number ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-            </button>
-          </div>
-        ) : (
-          <div className="flex items-center gap-1 flex-wrap">
-            <Badge variant="outline" size="sm" className="font-semibold text-slate-500 bg-slate-50 border-dashed text-[11px] px-1.5 py-0.5 whitespace-nowrap">
-              بدون سيريال {item.quantity && item.quantity > 1 ? `(${item.quantity})` : ''}
-            </Badge>
-            {item.status === 'AVAILABLE' && (
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-1.5 justify-start">
+              <span
+                className="font-mono text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200/70 px-2 py-0.5 rounded border border-slate-300 tracking-tight select-all tabular-nums truncate max-w-[140px] block"
+                title={item.serial_number}
+              >
+                {item.serial_number}
+              </span>
               <button
                 type="button"
-                onClick={() => handleOpenAssignSerials(item)}
-                className="text-[10px] text-blue-600 hover:text-blue-800 hover:underline font-bold bg-blue-50 px-1 py-0.5 rounded border border-blue-200 transition-colors shrink-0"
-                title="تعيين أرقام سيريال لهذه الوحدات غير المسلسلة"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleCopySerial(item.serial_number!);
+                }}
+                title="نسخ السيريال"
+                className="text-slate-400 hover:text-slate-800 p-1 rounded hover:bg-slate-200 transition-colors shrink-0"
               >
-                تعيين
+                {copiedSerial === item.serial_number ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
               </button>
+            </div>
+            {item.status === 'SOLD' && item._invoiceNumber && (
+              <span className="text-[10px] font-mono text-slate-500 block">
+                {item._invoiceNumber}{item._saleDate ? ` • ${formatDate(item._saleDate)}` : ''}
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-1 flex-wrap">
+              <Badge variant="outline" size="sm" className="font-semibold text-slate-500 bg-slate-50 border-dashed text-[11px] px-1.5 py-0.5 whitespace-nowrap">
+                بدون سيريال {item.quantity && item.quantity > 1 ? `(${item.quantity})` : ''}
+              </Badge>
+              {item.status === 'AVAILABLE' && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenAssignSerials(item)}
+                  className="text-[10px] text-blue-600 hover:text-blue-800 hover:underline font-bold bg-blue-50 px-1 py-0.5 rounded border border-blue-200 transition-colors shrink-0"
+                  title="تعيين أرقام سيريال لهذه الوحدات غير المسلسلة"
+                >
+                  تعيين
+                </button>
+              )}
+            </div>
+            {item.status === 'SOLD' && item._invoiceNumber && (
+              <span className="text-[10px] font-mono text-slate-500 block">
+                {item._invoiceNumber}{item._saleDate ? ` • ${formatDate(item._saleDate)}` : ''}
+              </span>
             )}
           </div>
         )
@@ -1092,7 +1159,7 @@ export const MSSInventoryView: React.FC = () => {
       align: 'center',
       nowrap: true,
       className: 'w-24 min-w-[85px] max-w-[100px] text-center px-1',
-      render: (item: MSSDevice) => (
+      render: (item: InventoryDisplayRow) => (
         <div className="flex items-center justify-center gap-0.5">
           <Button
             variant="ghost"
@@ -1126,15 +1193,17 @@ export const MSSInventoryView: React.FC = () => {
             <SlidersHorizontal className="w-3.5 h-3.5" />
           </Button>
 
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => handleOpenEdit(item)}
-            title="تعديل بيانات الجهاز"
-            className="p-1 text-slate-600 hover:text-slate-900 h-7 w-7"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-          </Button>
+          {!(item.status === 'SOLD' && item._isInvoiceSoldRow && !item.serial_number) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => handleOpenEdit(item)}
+              title="تعديل بيانات الجهاز"
+              className="p-1 text-slate-600 hover:text-slate-900 h-7 w-7"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </Button>
+          )}
 
           {item.status !== 'SOLD' && (
             <Button
@@ -1287,7 +1356,7 @@ export const MSSInventoryView: React.FC = () => {
               }`}
           >
             <Laptop className="w-4 h-4" />
-            <span>الأجهزة الفردية والدفعات ({devices.length})</span>
+            <span>الأجهزة الفردية والدفعات ({displayDevices.length})</span>
           </button>
           <button
             type="button"
@@ -1556,7 +1625,21 @@ export const MSSInventoryView: React.FC = () => {
                                         </tr>
                                       </thead>
                                       <tbody className="divide-y divide-slate-100">
-                                        {[...m.devices]
+                                        {buildInventoryDisplayRows(
+                                          m.devices,
+                                          invoices.filter(
+                                            inv =>
+                                              !inv.is_returned &&
+                                              ((Array.isArray(inv.items) &&
+                                                inv.items.some(
+                                                  it =>
+                                                    it.model_id === m.model_id &&
+                                                    (it.source_branch || inv.source_branch || inv.selling_branch) === m.branch
+                                                )) ||
+                                                (inv.model_id === m.model_id &&
+                                                  (inv.source_branch || inv.selling_branch) === m.branch))
+                                          )
+                                        )
                                           .sort((a, b) => {
                                             const aSold = a.status === 'SOLD' ? 1 : 0;
                                             const bSold = b.status === 'SOLD' ? 1 : 0;
@@ -1572,13 +1655,27 @@ export const MSSInventoryView: React.FC = () => {
                                             >
                                               <td className="p-2">
                                                 {dev.serial_number ? (
-                                                  <span className="font-mono font-bold text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-300">
-                                                    {dev.serial_number}
-                                                  </span>
+                                                  <div className="space-y-0.5">
+                                                    <span className="font-mono font-bold text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-300 inline-block">
+                                                      {dev.serial_number}
+                                                    </span>
+                                                    {dev.status === 'SOLD' && dev._invoiceNumber && (
+                                                      <span className="block text-[10px] font-mono text-slate-500">
+                                                        {dev._invoiceNumber}
+                                                      </span>
+                                                    )}
+                                                  </div>
                                                 ) : (
-                                                  <Badge variant="outline" size="sm" className="text-[10px]">
-                                                    بدون سيريال {dev.quantity && dev.quantity > 1 ? `(${dev.quantity} وحدات)` : ''}
-                                                  </Badge>
+                                                  <div className="space-y-0.5">
+                                                    <Badge variant="outline" size="sm" className="text-[10px]">
+                                                      بدون سيريال {dev.quantity && dev.quantity > 1 ? `(${dev.quantity} وحدات)` : ''}
+                                                    </Badge>
+                                                    {dev.status === 'SOLD' && dev._invoiceNumber && (
+                                                      <span className="block text-[10px] font-mono text-slate-500">
+                                                        {dev._invoiceNumber}
+                                                      </span>
+                                                    )}
+                                                  </div>
                                                 )}
                                               </td>
                                               <td className="p-2 text-slate-700">{dev.physical_condition}</td>
@@ -1705,7 +1802,7 @@ export const MSSInventoryView: React.FC = () => {
                         : 'text-slate-600 hover:text-slate-900'
                       }`}
                   >
-                    الكل ({devices.length})
+                    الكل ({displayDevices.length})
                   </button>
                   {locationOptions.map(loc => (
                     <button
@@ -1716,7 +1813,7 @@ export const MSSInventoryView: React.FC = () => {
                           : 'text-slate-600 hover:text-slate-900'
                         }`}
                     >
-                      {loc} ({devices.filter(d => d.stock_location === loc).length})
+                      {loc} ({displayDevices.filter(d => d.stock_location === loc).length})
                     </button>
                   ))}
                 </div>

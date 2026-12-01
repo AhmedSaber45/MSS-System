@@ -541,7 +541,8 @@ test('MSS Model Cost Price vs. Device Selling/Offer Price Regression Suite (Isol
     assert.equal(mockDb.tables.mss_models[0].default_cost_price, 10200);
     assert.equal(mockDb.tables.mss_models[0].default_list_price, 0);
 
-    assert.equal(mockDb.tables.mss_devices.length, 1);
+    assert.equal(mockDb.tables.mss_devices.length, 5);
+    assert.ok(mockDb.tables.mss_devices.every((d) => d.quantity === 1 && d.serial_number === null));
     assert.equal(mockDb.tables.mss_devices[0].purchase_cost, 10200);
     assert.equal(mockDb.tables.mss_devices[0].list_price, 13900);
   });

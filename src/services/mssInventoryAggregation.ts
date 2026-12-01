@@ -29,6 +29,7 @@ export function deduplicateDevicesById(devices: MSSDevice[]): MSSDevice[] {
   const result: MSSDevice[] = [];
   for (const d of devices) {
     if (!d || !d.id) continue;
+    if (d.is_legacy_converted === true) continue;
     if (seen.has(d.id)) continue;
     seen.add(d.id);
     result.push(d);

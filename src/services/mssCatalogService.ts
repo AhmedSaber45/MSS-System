@@ -498,11 +498,20 @@ export const mssCatalogService = {
     try {
       const { data, error } = await supabase
         .from('mss_devices')
-        .select('id, model_id, stock_location, status, quantity, is_serialized, serial_number');
+        .select('id, model_id, stock_location, status, quantity, is_serialized, serial_number, is_legacy_converted');
 
       if (!error && Array.isArray(data)) {
         devices = data;
         isCloud = true;
+      } else if (error) {
+        const { data: legacyData, error: legacyErr } = await supabase
+          .from('mss_devices')
+          .select('id, model_id, stock_location, status, quantity, is_serialized, serial_number');
+
+        if (!legacyErr && Array.isArray(legacyData)) {
+          devices = legacyData;
+          isCloud = true;
+        }
       }
     } catch (err) {
       console.warn('Supabase fetch availability failed, using device cache:', err);
@@ -511,6 +520,8 @@ export const mssCatalogService = {
     if (!isCloud) {
       devices = getCachedDevices();
     }
+
+    devices = devices.filter((d: any) => d?.is_legacy_converted !== true);
 
     const availabilityMap: Record<string, MSSModelAvailability> = {};
 

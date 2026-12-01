@@ -232,8 +232,12 @@ export const MSSInvoicesView: React.FC = () => {
       key: 'model_name',
       header: 'الموديل والسيريال',
       render: (item: MSSInvoice) => {
-        const isMulti = (item.items && item.items.length > 1) || (item.items_count && item.items_count > 1);
-        const count = item.items?.length || item.items_count || 1;
+        const summedQty =
+          item.items && item.items.length > 0
+            ? item.items.reduce((s, it) => s + (Number(it.quantity) || 1), 0)
+            : Number(item.items_count) || 1;
+        const isMulti = (item.items && item.items.length > 1) || summedQty > 1;
+        const count = summedQty;
         return (
           <div className="space-y-1">
             <div className="flex items-center gap-2">
@@ -542,11 +546,16 @@ export const MSSInvoicesView: React.FC = () => {
         <Modal
           isOpen={!!selectedInvoice}
           onClose={() => setSelectedInvoice(null)}
-          title={`فاتورة بيع رقم: ${selectedInvoice.invoice_number}${
-            (selectedInvoice.items && selectedInvoice.items.length > 1) || (selectedInvoice.items_count && selectedInvoice.items_count > 1)
-              ? ` (${selectedInvoice.items?.length || selectedInvoice.items_count} أجهزة)`
-              : ` (${selectedInvoice.brand || ''} ${selectedInvoice.model_name})`
-          }`}
+          title={`فاتورة بيع رقم: ${selectedInvoice.invoice_number}${(() => {
+            const totalUnits =
+              selectedInvoice.items && selectedInvoice.items.length > 0
+                ? selectedInvoice.items.reduce((s, it) => s + (Number(it.quantity) || 1), 0)
+                : Number(selectedInvoice.items_count) || 1;
+            const isMulti = (selectedInvoice.items && selectedInvoice.items.length > 1) || totalUnits > 1;
+            return isMulti
+              ? ` (${totalUnits} أجهزة)`
+              : ` (${selectedInvoice.brand || ''} ${selectedInvoice.model_name})`;
+          })()}`}
           subtitle={`التاريخ: ${formatDate(selectedInvoice.sale_date)} • الفرع: ${selectedInvoice.selling_branch}`}
           size="2xl"
           footer={

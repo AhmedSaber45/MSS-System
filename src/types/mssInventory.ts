@@ -14,6 +14,10 @@ export interface MSSDevice {
   serial_number: string | null;
   is_serialized?: boolean;
   quantity?: number;
+  batch_id?: string | null;
+  is_legacy_converted?: boolean;
+  legacy_source_device_id?: string | null;
+  legacy_unit_index?: number | null;
   model_id: string;
   purchase_cost: number;
   list_price: number;

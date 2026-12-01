@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '@/lib/utils';
+import { buildGroupedSelectableDevices } from '@/lib/mssUnitInventory';
 import { useNotification } from '@/context/NotificationContext';
 import { usePageRefresh } from '@/context/PageRefreshContext';
 import { mssInventoryService } from '@/services/mssInventoryService';
@@ -137,7 +138,7 @@ export const MSSSalesView: React.FC = () => {
     setIsLoadingDevices(true);
     try {
       const devices = await mssInventoryService.getDevices({ status: 'AVAILABLE' });
-      setAvailableDevices(devices);
+      setAvailableDevices(buildGroupedSelectableDevices(devices, 'AVAILABLE'));
     } catch (err: any) {
       console.error('Failed to load available devices:', err);
     } finally {

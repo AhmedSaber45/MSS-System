@@ -14,6 +14,7 @@ import { usePageRefresh } from '@/context/PageRefreshContext';
 import { mssCommerceService } from '@/services/mssCommerceService';
 import { mssInventoryService } from '@/services/mssInventoryService';
 import { formatCurrency, formatDate } from '@/lib/utils';
+import { buildGroupedSelectableDevices } from '@/lib/mssUnitInventory';
 import { getTodayLocalDateString, useDateRangeFilter } from '@/lib/dateValidation';
 import { DateRangeInputs } from '@/components/common/DateRangeInputs';
 import { SearchableItemSelect } from '@/components/common/SearchableItemSelect';
@@ -112,7 +113,7 @@ export const ReservationsView: React.FC = () => {
         mssInventoryService.getDevices({ status: 'AVAILABLE' }),
       ]);
       setReservations(resList);
-      setAvailableDevices(devList);
+      setAvailableDevices(buildGroupedSelectableDevices(devList, 'AVAILABLE'));
     } catch (err: any) {
       console.error('Failed to load reservations:', err);
       showNotification({

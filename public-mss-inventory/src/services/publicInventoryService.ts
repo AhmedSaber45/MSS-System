@@ -101,12 +101,28 @@ export async function fetchAuthoritativeSoldSummary(
 
   // 2. Fallback path: Strictly select ONLY non-confidential model/branch/quantity fields
   try {
-    const { data: invoicesData, error: invError } = await supabase
+    let { data: invoicesData, error: invError } = await supabase
       .from('mss_invoices')
       .select(
-        'id, device_id, model_id, source_branch, selling_branch, items_count, is_returned, items:mss_invoice_items(device_id, model_id, quantity, source_branch)'
+        'id, device_id, model_id, source_branch, selling_branch, items_count, is_returned, items:mss_invoice_items(device_id, model_id, quantity, source_branch, allocated_units:mss_invoice_item_units(device_id, is_active))'
       )
       .eq('is_returned', false);
+
+    if (
+      invError &&
+      (String(invError.code || '') === 'PGRST205' ||
+        String(invError.code || '') === '42P01' ||
+        String(invError.message || '').toLowerCase().includes('mss_invoice_item_units'))
+    ) {
+      const retryRes = await supabase
+        .from('mss_invoices')
+        .select(
+          'id, device_id, model_id, source_branch, selling_branch, items_count, is_returned, items:mss_invoice_items(device_id, model_id, quantity, source_branch)'
+        )
+        .eq('is_returned', false);
+      invoicesData = retryRes.data as any;
+      invError = retryRes.error;
+    }
 
     if (invError) {
       console.warn('Public sold fallback query blocked/failed:', invError.message);
@@ -115,11 +131,22 @@ export async function fetchAuthoritativeSoldSummary(
 
     let soldDevices = preloadedSoldDevices;
     if (!soldDevices) {
-      const { data: devSoldData } = await supabase
+      const { data: devSoldData, error: devSoldErr } = await supabase
         .from('mss_devices')
-        .select('id, model_id, stock_location, quantity, status')
+        .select('id, model_id, stock_location, quantity, status, is_legacy_converted')
         .eq('status', 'SOLD');
-      soldDevices = Array.isArray(devSoldData) ? devSoldData : [];
+
+      if (!devSoldErr && Array.isArray(devSoldData)) {
+        soldDevices = devSoldData.filter((d: any) => d?.is_legacy_converted !== true);
+      } else {
+        const { data: devSoldLegacy } = await supabase
+          .from('mss_devices')
+          .select('id, model_id, stock_location, quantity, status')
+          .eq('status', 'SOLD');
+        soldDevices = Array.isArray(devSoldLegacy)
+          ? devSoldLegacy.filter((d: any) => d?.is_legacy_converted !== true)
+          : [];
+      }
     }
 
     const reconciled = buildReconciledSoldSummary({
@@ -240,21 +267,30 @@ export async function fetchPublicInventory(): Promise<FetchInventoryResult> {
     let devices: any[] | null = null;
     const { data: devWithQty, error: devError } = await supabase
       .from('mss_devices')
-      .select('id, model_id, list_price, stock_location, quantity, status, updated_at')
+      .select('id, model_id, list_price, stock_location, quantity, status, updated_at, is_legacy_converted')
       .in('status', ['AVAILABLE', 'RESERVED', 'SOLD']);
 
     if (!devError && devWithQty) {
-      devices = devWithQty;
+      devices = devWithQty.filter((d: any) => d?.is_legacy_converted !== true);
     } else {
-      const { data: devWithoutQty, error: fallbackError } = await supabase
+      const { data: devWithLegacyQty, error: qtyErr } = await supabase
         .from('mss_devices')
-        .select('id, model_id, list_price, stock_location, status, updated_at')
+        .select('id, model_id, list_price, stock_location, quantity, status, updated_at')
         .in('status', ['AVAILABLE', 'RESERVED', 'SOLD']);
 
-      if (fallbackError) {
-        throw new Error(`خطأ في استعلام الأجهزة: ${fallbackError.message}`);
+      if (!qtyErr && devWithLegacyQty) {
+        devices = devWithLegacyQty.filter((d: any) => d?.is_legacy_converted !== true);
+      } else {
+        const { data: devWithoutQty, error: fallbackError } = await supabase
+          .from('mss_devices')
+          .select('id, model_id, list_price, stock_location, status, updated_at')
+          .in('status', ['AVAILABLE', 'RESERVED', 'SOLD']);
+
+        if (fallbackError) {
+          throw new Error(`خطأ في استعلام الأجهزة: ${fallbackError.message}`);
+        }
+        devices = (devWithoutQty || []).filter((d: any) => d?.is_legacy_converted !== true);
       }
-      devices = devWithoutQty;
     }
 
     const preloadedSoldDevices = (devices || []).filter((d: any) => d.status === 'SOLD');
