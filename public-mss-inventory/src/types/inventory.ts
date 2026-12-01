@@ -44,5 +44,19 @@ export interface InventoryStats {
   reservedCount: number;
   soldCount: number;
   totalDevices: number;
-  branchesCount: number;
+}
+
+export interface PublicSoldSummaryItem {
+  model_id: string;
+  branch_name: string;
+  sold_quantity: number;
+}
+
+export interface BranchInventoryStats {
+  branchName: string;
+  modelsCount: number;
+  totalDevices: number;
+  availableDevices: number;
+  reservedDevices: number;
+  soldDevices: number;
 }

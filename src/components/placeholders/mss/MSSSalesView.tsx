@@ -24,6 +24,8 @@ import {
   Trash2,
   AlertCircle,
   Layers,
+  StickyNote,
+  X,
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { useNotification } from '@/context/NotificationContext';
@@ -61,6 +63,7 @@ export interface SaleCartItem {
   unit_price: number;
   discount: number;
   line_total: number;
+  notes?: string;
 }
 
 export const MSSSalesView: React.FC = () => {
@@ -72,6 +75,7 @@ export const MSSSalesView: React.FC = () => {
 
   // Cart State (Multi-Device Support)
   const [cartItems, setCartItems] = useState<SaleCartItem[]>([]);
+  const [expandedNoteIds, setExpandedNoteIds] = useState<Record<string, boolean>>({});
 
   // Selection / Pending Item State
   const [selectedDevice, setSelectedDevice] = useState<MSSDevice | null>(null);
@@ -328,14 +332,42 @@ export const MSSSalesView: React.FC = () => {
     );
   };
 
+  // Update optional per-device note
+  const handleUpdateItemNotes = (cartItemId: string, rawNotes: string) => {
+    setCartItems(prev =>
+      prev.map(it => (it.id === cartItemId ? { ...it, notes: rawNotes } : it))
+    );
+  };
+
+  // Toggle compact note input for a cart item
+  const handleToggleNoteEditor = (cartItemId: string, forceState?: boolean) => {
+    setExpandedNoteIds(prev => ({
+      ...prev,
+      [cartItemId]: forceState !== undefined ? forceState : !prev[cartItemId],
+    }));
+  };
+
+  // Clear note text and collapse if desired
+  const handleClearItemNotes = (cartItemId: string) => {
+    handleUpdateItemNotes(cartItemId, '');
+    handleToggleNoteEditor(cartItemId, false);
+  };
+
   // Remove an item from the cart
   const handleRemoveFromCart = (cartItemId: string) => {
     setCartItems(prev => prev.filter(item => item.id !== cartItemId));
+    setExpandedNoteIds(prev => {
+      if (!(cartItemId in prev)) return prev;
+      const next = { ...prev };
+      delete next[cartItemId];
+      return next;
+    });
   };
 
   // Clear all items from cart
   const handleClearCart = () => {
     setCartItems([]);
+    setExpandedNoteIds({});
   };
 
   // Calculations for all items in the cart
@@ -405,6 +437,18 @@ export const MSSSalesView: React.FC = () => {
       return;
     }
 
+    for (const item of cartItems) {
+      const q = Number(item.quantity);
+      if (isNaN(q) || q <= 0 || !Number.isInteger(q)) {
+        setFormError(`الكمية المحددة للموديل (${item.model_name}) غير صالحة. يرجى إدخال عدد صحيح موجب.`);
+        return;
+      }
+      if (!item.is_serialized && q > item.available_stock) {
+        setFormError(`الكمية المطلوبة (${q}) للموديل (${item.model_name}) تتجاوز المخزون المتاح (${item.available_stock}).`);
+        return;
+      }
+    }
+
     if (grandTotal < 0) {
       setFormError('إجمالي سعر البيع الفعلي لا يمكن أن يكون سالباً.');
       return;
@@ -432,6 +476,7 @@ export const MSSSalesView: React.FC = () => {
         discount_amount: item.discount,
         actual_sale_price: item.line_total,
         source_branch: item.source_branch,
+        notes: item.notes?.trim() ? item.notes.trim() : null,
       }));
 
       const firstItem = cartItems[0];
@@ -472,6 +517,7 @@ export const MSSSalesView: React.FC = () => {
   const handleStartNewSale = () => {
     setCompletedInvoice(null);
     setCartItems([]);
+    setExpandedNoteIds({});
     setCustomerName('');
     setCustomerPhone('');
     setPaymentType('FULL');
@@ -700,8 +746,10 @@ export const MSSSalesView: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 bg-white">
-                      {cartItems.map((item, idx) => (
-                        <tr key={item.id} className="hover:bg-slate-50 transition-colors">
+                      {cartItems.map((item, idx) => {
+                        const isNoteOpen = Boolean(expandedNoteIds[item.id] || (item.notes && item.notes.length > 0));
+                        return (
+                        <tr key={item.id} className="hover:bg-slate-50 transition-colors align-top">
                           <td className="p-2.5 font-mono text-slate-500">{idx + 1}</td>
                           <td className="p-2.5">
                             <span className="font-bold text-slate-900 block">
@@ -723,6 +771,49 @@ export const MSSSalesView: React.FC = () => {
                                   .filter(Boolean)
                                   .join(' • ') || item.physical_condition}
                               </span>
+                            </div>
+
+                            {/* Optional Per-Device Invoice Note */}
+                            <div className="mt-1.5">
+                              {!isNoteOpen ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleNoteEditor(item.id, true)}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-800 hover:bg-blue-50 px-1.5 py-0.5 rounded border border-dashed border-blue-200 transition-colors cursor-pointer"
+                                >
+                                  <StickyNote className="w-3 h-3" />
+                                  <span>+ ملحوظة على الجهاز (اختياري)</span>
+                                </button>
+                              ) : (
+                                <div className="mt-1 p-2 bg-slate-50/90 rounded-lg border border-slate-200 space-y-1 max-w-xs">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label
+                                      htmlFor={`device-note-${item.id}`}
+                                      className="text-[11px] font-bold text-slate-700 flex items-center gap-1"
+                                    >
+                                      <StickyNote className="w-3 h-3 text-slate-500" />
+                                      <span>ملحوظة على الجهاز:</span>
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleClearItemNotes(item.id)}
+                                      className="inline-flex items-center gap-0.5 text-[10px] text-slate-500 hover:text-rose-600 font-semibold cursor-pointer"
+                                      title="مسح وإخفاء الملحوظة"
+                                    >
+                                      <X className="w-3 h-3" />
+                                      <span>{item.notes ? 'مسح' : 'إخفاء'}</span>
+                                    </button>
+                                  </div>
+                                  <textarea
+                                    id={`device-note-${item.id}`}
+                                    rows={2}
+                                    value={item.notes || ''}
+                                    onChange={e => handleUpdateItemNotes(item.id, e.target.value)}
+                                    placeholder="مثال: سبب الخصم، تم تغيير البطارية..."
+                                    className="w-full px-2 py-1 text-[11px] text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500 resize-y leading-snug"
+                                  />
+                                </div>
+                              )}
                             </div>
                           </td>
                           <td className="p-2.5">
@@ -833,7 +924,8 @@ export const MSSSalesView: React.FC = () => {
                             </button>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

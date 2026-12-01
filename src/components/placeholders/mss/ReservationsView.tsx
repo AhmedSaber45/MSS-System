@@ -497,6 +497,7 @@ export const ReservationsView: React.FC = () => {
 
       const invoice = await mssCommerceService.confirmSale({
         device_id: activeReservation.device_id,
+        reservation_id: activeReservation.id,
         selling_branch: activeReservation.branch,
         actual_sale_price: activeReservation.agreed_price,
         customer_name: activeReservation.customer_name,

@@ -16,6 +16,17 @@ const MSS_OUTBOX_CACHE_KEY = 'shop_mss_outbox_queue_v1';
 const MSS_CONFLICTS_CACHE_KEY = 'shop_mss_conflicts_v1';
 const MSS_SYNC_STATE_KEY = 'shop_mss_sync_state_v1';
 
+export function isMissingNotesColumnError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '');
+  return (
+    code === 'PGRST204' ||
+    code === '42703' ||
+    (msg.includes('notes') && (msg.includes('column') || msg.includes('schema cache')))
+  );
+}
+
 function getLocalDevices(): any[] {
   try {
     const raw = safeStorage.getItem('shop_mss_devices_cache_v1');
@@ -633,6 +644,8 @@ export const mssSyncService = {
                 console.warn('Check remote invoice warning:', checkErr);
               }
 
+              const alreadyExistedInCloudBeforeSync = Boolean(existingRemoteInv);
+
               // 2. If invoice does NOT exist in cloud, insert it with correct schema columns
               if (!existingRemoteInv) {
                 const hasValidUuid = isUUID(inv.id);
@@ -690,23 +703,34 @@ export const mssSyncService = {
                     .eq('invoice_id', targetInvId);
 
                   if (!existingItems || existingItems.length === 0) {
-                    const { error: syncItemsErr } = await supabase.from('mss_invoice_items').insert(
-                      inv.items.map((it: any) => ({
-                        ...(isUUID(it.id) ? { id: it.id } : {}),
-                        invoice_id: targetInvId,
-                        device_id: isUUID(it.device_id) ? it.device_id : null,
-                        model_id: it.model_id,
-                        serial_number: it.serial_number || null,
-                        quantity: it.quantity || 1,
-                        list_price_snapshot: it.list_price_snapshot,
-                        unit_price: it.unit_price,
-                        discount_amount: it.discount_amount || 0,
-                        actual_sale_price: it.actual_sale_price,
-                        cost_snapshot: it.cost_snapshot || 0,
-                        gross_profit: it.gross_profit || 0,
-                        source_branch: it.source_branch,
-                      }))
-                    );
+                    const itemRowsWithNotes = inv.items.map((it: any) => ({
+                      ...(isUUID(it.id) ? { id: it.id } : {}),
+                      invoice_id: targetInvId,
+                      device_id: isUUID(it.device_id) ? it.device_id : null,
+                      model_id: it.model_id,
+                      serial_number: it.serial_number || null,
+                      quantity: it.quantity || 1,
+                      list_price_snapshot: it.list_price_snapshot,
+                      unit_price: it.unit_price,
+                      discount_amount: it.discount_amount || 0,
+                      actual_sale_price: it.actual_sale_price,
+                      cost_snapshot: it.cost_snapshot || 0,
+                      gross_profit: it.gross_profit || 0,
+                      source_branch: it.source_branch,
+                      notes: typeof it.notes === 'string' && it.notes.trim() ? it.notes.trim() : null,
+                    }));
+
+                    let { error: syncItemsErr } = await supabase
+                      .from('mss_invoice_items')
+                      .insert(itemRowsWithNotes);
+
+                    if (syncItemsErr && isMissingNotesColumnError(syncItemsErr)) {
+                      console.warn('mss_invoice_items.notes column missing remotely during sync; retrying without notes column');
+                      const fallbackRows = itemRowsWithNotes.map(({ notes: _n, ...rest }: any) => rest);
+                      const retryRes = await supabase.from('mss_invoice_items').insert(fallbackRows);
+                      syncItemsErr = retryRes.error;
+                    }
+
                     if (syncItemsErr) {
                       console.error('CRITICAL: Sync mss_invoice_items insert failed:', syncItemsErr);
                     }
@@ -716,22 +740,116 @@ export const mssSyncService = {
                 }
               }
 
-              // 4. Ensure sold device status is updated in Supabase
-              if (inv.device_id && isUUID(inv.device_id)) {
-                await supabase.from('mss_devices').update({
-                  status: 'SOLD',
-                  updated_at: new Date().toISOString(),
-                }).eq('id', inv.device_id);
-              }
-              if (inv.items && Array.isArray(inv.items)) {
-                for (const item of inv.items) {
-                  if (item.device_id && isUUID(item.device_id)) {
-                    await supabase.from('mss_devices').update({
-                      status: 'SOLD',
-                      updated_at: new Date().toISOString(),
-                    }).eq('id', item.device_id);
-                  }
+              // 4. Synchronize remote inventory quantities/status safely & idempotently
+              if (inv._inventory_deducted_remote !== true) {
+                const lineItemsToSync: Array<{ device_id: string; quantity: number; is_serialized?: boolean }> =
+                  Array.isArray(inv.items) && inv.items.length > 0
+                    ? inv.items
+                        .filter((it: any) => it?.device_id && isUUID(it.device_id))
+                        .map((it: any) => ({
+                          device_id: it.device_id,
+                          quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+                          is_serialized: it.is_serialized,
+                        }))
+                    : inv.device_id && isUUID(inv.device_id)
+                    ? [
+                        {
+                          device_id: inv.device_id,
+                          quantity: Math.max(1, Math.floor(Number(inv.items_count) || 1)),
+                          is_serialized: Boolean(inv.serial_number),
+                        },
+                      ]
+                    : [];
+
+                if (!inv._deducted_remote_map || typeof inv._deducted_remote_map !== 'object') {
+                  inv._deducted_remote_map = {};
                 }
+
+                for (const item of lineItemsToSync) {
+                  if (inv._deducted_remote_map[item.device_id] === true) {
+                    continue;
+                  }
+
+                  const { data: remoteDev, error: fetchDevErr } = await supabase
+                    .from('mss_devices')
+                    .select('id, is_serialized, serial_number, quantity, status')
+                    .eq('id', item.device_id)
+                    .maybeSingle();
+
+                  if (fetchDevErr) {
+                    throw new Error(`تعذر التحقق من رصيد الجهاز (${item.device_id}) أثناء المزامنة: ${fetchDevErr.message}`);
+                  }
+
+                  if (!remoteDev) {
+                    inv._deducted_remote_map[item.device_id] = true;
+                    saveCachedOutbox(outbox);
+                    continue;
+                  }
+
+                  const isSerialized = Boolean(remoteDev.is_serialized && remoteDev.serial_number);
+
+                  // Legacy outbox safety: if invoice was already created online prior to sync and item is bulk stock,
+                  // confirmSale already performed the quantity deduction remotely; never overwrite the batch as SOLD.
+                  if (
+                    alreadyExistedInCloudBeforeSync &&
+                    inv._deducted_remote_map[item.device_id] === undefined &&
+                    !isSerialized
+                  ) {
+                    inv._deducted_remote_map[item.device_id] = true;
+                    saveCachedOutbox(outbox);
+                    continue;
+                  }
+
+                  if (isSerialized) {
+                    if (remoteDev.status !== 'SOLD') {
+                      const { error: devErr } = await supabase
+                        .from('mss_devices')
+                        .update({
+                          status: 'SOLD',
+                          updated_at: new Date().toISOString(),
+                        })
+                        .eq('id', item.device_id);
+                      if (devErr) {
+                        throw new Error(`فشل تحديث حالة الجهاز المسلسل أثناء المزامنة: ${devErr.message}`);
+                      }
+                    }
+                  } else if (remoteDev.status !== 'SOLD') {
+                    const currentRemoteQty =
+                      remoteDev.quantity !== undefined && remoteDev.quantity !== null
+                        ? Math.max(0, Number(remoteDev.quantity) || 0)
+                        : 1;
+                    const soldQty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+                    const remainingQty = currentRemoteQty - soldQty;
+
+                    const updatePayload =
+                      remainingQty > 0
+                        ? {
+                            quantity: remainingQty,
+                            status: 'AVAILABLE',
+                            updated_at: new Date().toISOString(),
+                          }
+                        : {
+                            status: 'SOLD',
+                            quantity: Math.max(1, currentRemoteQty || soldQty),
+                            updated_at: new Date().toISOString(),
+                          };
+
+                    const { error: bulkErr } = await supabase
+                      .from('mss_devices')
+                      .update(updatePayload)
+                      .eq('id', item.device_id);
+
+                    if (bulkErr) {
+                      throw new Error(`فشل خصم كمية المخزون المجمع أثناء المزامنة: ${bulkErr.message}`);
+                    }
+                  }
+
+                  inv._deducted_remote_map[item.device_id] = true;
+                  saveCachedOutbox(outbox);
+                }
+
+                inv._inventory_deducted_remote = true;
+                saveCachedOutbox(outbox);
               }
             }
           } else if (op.type === 'PAYMENT_RECORD' && op.payload?.payment) {

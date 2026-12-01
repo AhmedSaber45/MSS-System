@@ -1,8 +1,21 @@
 import { getPublicSupabase, isSupabaseConfigured } from '../lib/supabase';
-import type { PublicInventoryItem, DynamicStore, MSSDeviceStatus } from '../types/inventory';
+import {
+  buildStoreCanonicalMap,
+  resolveCanonicalBranch,
+  buildReconciledSoldSummary,
+  mergeAuthoritativeSoldDisplayItems,
+} from '../lib/inventoryStats';
+import type {
+  PublicInventoryItem,
+  PublicSoldSummaryItem,
+  DynamicStore,
+  MSSDeviceStatus,
+} from '../types/inventory';
 
 export interface FetchInventoryResult {
   items: PublicInventoryItem[];
+  soldSummaries: PublicSoldSummaryItem[];
+  hasAuthoritativeSoldData: boolean;
   stores: DynamicStore[];
   error?: string;
 }
@@ -41,6 +54,87 @@ export async function fetchDynamicBranches(): Promise<DynamicStore[]> {
 }
 
 /**
+ * Fetches authoritative sold device quantities per (model_id, branch_name).
+ * 1. Primary: SECURITY DEFINER RPC `get_public_mss_sold_by_branch_model()` (zero customer/financial columns).
+ * 2. Fallback: Minimal non-confidential invoice item projection + orphaned SOLD devices, never exposing PII, costs, or serials.
+ */
+export async function fetchAuthoritativeSoldSummary(
+  supabase: NonNullable<ReturnType<typeof getPublicSupabase>>,
+  stores: DynamicStore[],
+  preloadedSoldDevices?: Array<{
+    id: string;
+    model_id: string;
+    stock_location?: string | null;
+    quantity?: number | null;
+    status?: string | null;
+  }>
+): Promise<{ soldSummaries: PublicSoldSummaryItem[]; authoritative: boolean }> {
+  const storeMap = buildStoreCanonicalMap(stores);
+
+  // 1. Primary path: dedicated read-only RPC
+  try {
+    const { data: rpcData, error: rpcError } = await supabase.rpc('get_public_mss_sold_by_branch_model');
+    if (!rpcError && Array.isArray(rpcData)) {
+      const normalized = new Map<string, PublicSoldSummaryItem>();
+      for (const row of rpcData) {
+        const modelId = row.model_id ? String(row.model_id) : '';
+        const qty = Math.max(0, Math.floor(Number(row.sold_quantity) || 0));
+        if (!modelId || qty <= 0) continue;
+        const branchName = resolveCanonicalBranch(row.branch_name, storeMap);
+        const key = `${modelId}:::${branchName}`;
+        const existing = normalized.get(key);
+        if (existing) {
+          existing.sold_quantity += qty;
+        } else {
+          normalized.set(key, {
+            model_id: modelId,
+            branch_name: branchName,
+            sold_quantity: qty,
+          });
+        }
+      }
+      return { soldSummaries: Array.from(normalized.values()), authoritative: true };
+    }
+  } catch (err) {
+    console.warn('RPC get_public_mss_sold_by_branch_model unavailable, using minimal safe fallback:', err);
+  }
+
+  // 2. Fallback path: Strictly select ONLY non-confidential model/branch/quantity fields
+  try {
+    const { data: invoicesData, error: invError } = await supabase
+      .from('mss_invoices')
+      .select(
+        'id, device_id, model_id, source_branch, selling_branch, items_count, is_returned, items:mss_invoice_items(device_id, model_id, quantity, source_branch)'
+      )
+      .eq('is_returned', false);
+
+    if (invError) {
+      console.warn('Public sold fallback query blocked/failed:', invError.message);
+      return { soldSummaries: [], authoritative: false };
+    }
+
+    let soldDevices = preloadedSoldDevices;
+    if (!soldDevices) {
+      const { data: devSoldData } = await supabase
+        .from('mss_devices')
+        .select('id, model_id, stock_location, quantity, status')
+        .eq('status', 'SOLD');
+      soldDevices = Array.isArray(devSoldData) ? devSoldData : [];
+    }
+
+    const reconciled = buildReconciledSoldSummary({
+      invoices: Array.isArray(invoicesData) ? invoicesData : [],
+      soldDevices,
+      stores,
+    });
+    return { soldSummaries: reconciled, authoritative: true };
+  } catch (err) {
+    console.warn('Exception fetching public sold statistics fallback:', err);
+    return { soldSummaries: [], authoritative: false };
+  }
+}
+
+/**
  * Fetches real inventory records from Supabase with zero mock or fake data
  */
 export async function fetchPublicInventory(): Promise<FetchInventoryResult> {
@@ -49,6 +143,8 @@ export async function fetchPublicInventory(): Promise<FetchInventoryResult> {
   if (!supabase || !isSupabaseConfigured()) {
     return {
       items: [],
+      soldSummaries: [],
+      hasAuthoritativeSoldData: false,
       stores: [],
       error: 'الاتصال بقاعدة البيانات غير مهيأ. يرجى ضبط متغيرات البيئة في .env.local أو إعدادات Vercel.',
     };
@@ -57,12 +153,7 @@ export async function fetchPublicInventory(): Promise<FetchInventoryResult> {
   try {
     // 1. Fetch active stores dynamically
     const stores = await fetchDynamicBranches();
-    const storeMap = new Map<string, string>();
-    stores.forEach((s) => {
-      storeMap.set(s.id, s.name);
-      storeMap.set(s.code, s.name);
-      storeMap.set(s.name, s.name);
-    });
+    const storeMap = buildStoreCanonicalMap(stores);
 
     // 2. Attempt primary read from the dedicated read-only view
     const { data: viewData, error: viewError } = await supabase
@@ -87,17 +178,65 @@ export async function fetchPublicInventory(): Promise<FetchInventoryResult> {
           screen_size: row.screen_size || null,
           specifications: row.specifications || null,
           selling_price: Number(row.selling_price) || 0,
-          branch_name: String(row.branch_name || 'الفرع الرئيسي'),
+          branch_name: resolveCanonicalBranch(row.branch_name, storeMap),
           status: (row.status || 'AVAILABLE') as MSSDeviceStatus,
           quantity: Number(row.quantity) || 1,
           last_updated_at: row.last_updated_at || null,
         }));
 
-      return { items, stores };
+      const { soldSummaries, authoritative } = await fetchAuthoritativeSoldSummary(supabase, stores);
+      const modelMetaMap = new Map<string, Partial<PublicInventoryItem>>();
+      for (const it of items) {
+        if (!modelMetaMap.has(it.model_id)) {
+          modelMetaMap.set(it.model_id, it);
+        }
+      }
+      // Enrich any sold-only historical models not currently in viewData
+      const missingModelIds = Array.from(
+        new Set(soldSummaries.map((s) => s.model_id).filter((id) => id && !modelMetaMap.has(id)))
+      );
+      if (missingModelIds.length > 0) {
+        try {
+          const { data: extraModels } = await supabase
+            .from('mss_models')
+            .select('id, brand, model_name, category, processor, gpu, ram, storage, screen_size, specifications, default_list_price')
+            .in('id', missingModelIds);
+          for (const m of extraModels || []) {
+            modelMetaMap.set(m.id, {
+              model_id: m.id,
+              brand: m.brand,
+              model_name: m.model_name,
+              category: m.category,
+              processor: m.processor || null,
+              gpu: m.gpu || null,
+              ram: m.ram || null,
+              storage: m.storage || null,
+              screen_size: m.screen_size || null,
+              specifications: m.specifications || null,
+              selling_price: Number(m.default_list_price) || 0,
+            });
+          }
+        } catch {
+          // Non-fatal: sold summaries still accurately drive stats
+        }
+      }
+
+      const mergedItems = mergeAuthoritativeSoldDisplayItems(
+        items,
+        soldSummaries,
+        modelMetaMap,
+        authoritative
+      );
+
+      return {
+        items: mergedItems,
+        soldSummaries,
+        hasAuthoritativeSoldData: authoritative,
+        stores,
+      };
     }
 
     // 3. Safe fallback query: Query mss_devices and mss_models directly with strict public-only columns
-    // (Active if the dedicated SQL view migration is pending in the Supabase SQL Editor)
     let devices: any[] | null = null;
     const { data: devWithQty, error: devError } = await supabase
       .from('mss_devices')
@@ -107,7 +246,6 @@ export async function fetchPublicInventory(): Promise<FetchInventoryResult> {
     if (!devError && devWithQty) {
       devices = devWithQty;
     } else {
-      // Fallback if quantity column does not exist on legacy mss_devices table
       const { data: devWithoutQty, error: fallbackError } = await supabase
         .from('mss_devices')
         .select('id, model_id, list_price, stock_location, status, updated_at')
@@ -119,12 +257,29 @@ export async function fetchPublicInventory(): Promise<FetchInventoryResult> {
       devices = devWithoutQty;
     }
 
+    const preloadedSoldDevices = (devices || []).filter((d: any) => d.status === 'SOLD');
+    const { soldSummaries, authoritative } = await fetchAuthoritativeSoldSummary(
+      supabase,
+      stores,
+      preloadedSoldDevices
+    );
+
     if (!devices || devices.length === 0) {
-      return { items: [], stores };
+      return {
+        items: [],
+        soldSummaries,
+        hasAuthoritativeSoldData: authoritative,
+        stores,
+      };
     }
 
-    // Fetch catalog models for these devices
-    const modelIds = Array.from(new Set(devices.map((d: any) => d.model_id).filter(Boolean)));
+    // Fetch catalog models for these devices & sold summaries
+    const modelIds = Array.from(
+      new Set([
+        ...devices.map((d: any) => d.model_id).filter(Boolean),
+        ...soldSummaries.map((s) => s.model_id).filter(Boolean),
+      ])
+    );
     const { data: models, error: modError } = await supabase
       .from('mss_models')
       .select('id, brand, model_name, category, processor, gpu, ram, storage, screen_size, specifications, default_list_price')
@@ -150,8 +305,7 @@ export async function fetchPublicInventory(): Promise<FetchInventoryResult> {
       const model = modelsMap.get(d.model_id);
       if (!model) continue;
 
-      const rawLoc = d.stock_location || 'الفرع الرئيسي';
-      const branchName = storeMap.get(rawLoc) || rawLoc;
+      const branchName = resolveCanonicalBranch(d.stock_location, storeMap);
       const devStatus = (d.status || 'AVAILABLE') as MSSDeviceStatus;
       const key = `${d.model_id}___${branchName}___${devStatus}`;
       const qty = Number(d.quantity) > 0 ? Number(d.quantity) : 1;
@@ -176,7 +330,7 @@ export async function fetchPublicInventory(): Promise<FetchInventoryResult> {
       }
     }
 
-    const items: PublicInventoryItem[] = Array.from(groupKeyMap.entries())
+    const rawItems: PublicInventoryItem[] = Array.from(groupKeyMap.entries())
       .filter(([_, grp]) => grp.quantity > 0)
       .map(([key, grp]) => ({
         id: key,
@@ -197,11 +351,42 @@ export async function fetchPublicInventory(): Promise<FetchInventoryResult> {
         last_updated_at: grp.lastUpdated,
       }));
 
-    return { items, stores };
+    const fallbackModelMetaMap = new Map<string, Partial<PublicInventoryItem>>();
+    for (const [id, m] of modelsMap.entries()) {
+      fallbackModelMetaMap.set(id, {
+        model_id: id,
+        brand: m.brand,
+        model_name: m.model_name,
+        category: m.category,
+        processor: m.processor || null,
+        gpu: m.gpu || null,
+        ram: m.ram || null,
+        storage: m.storage || null,
+        screen_size: m.screen_size || null,
+        specifications: m.specifications || null,
+        selling_price: Number(m.default_list_price) || 0,
+      });
+    }
+
+    const items = mergeAuthoritativeSoldDisplayItems(
+      rawItems,
+      soldSummaries,
+      fallbackModelMetaMap,
+      authoritative
+    );
+
+    return {
+      items,
+      soldSummaries,
+      hasAuthoritativeSoldData: authoritative,
+      stores,
+    };
   } catch (err: any) {
     console.error('Failed to fetch public inventory:', err);
     return {
       items: [],
+      soldSummaries: [],
+      hasAuthoritativeSoldData: false,
       stores: [],
       error: err?.message || 'تعذر الاتصال بقاعدة البيانات. يرجى إعادة المحاولة.',
     };
@@ -216,6 +401,7 @@ export function subscribeToLiveInventory(onUpdate: () => void): () => void {
 
   let devChannel: any = null;
   let storeChannel: any = null;
+  let invoiceChannel: any = null;
 
   if (supabase && isSupabaseConfigured()) {
     try {
@@ -235,6 +421,17 @@ export function subscribeToLiveInventory(onUpdate: () => void): () => void {
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'system_stores' },
+          () => {
+            onUpdate();
+          }
+        )
+        .subscribe();
+
+      invoiceChannel = supabase
+        .channel('public-inventory-sales')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'mss_invoices' },
           () => {
             onUpdate();
           }
@@ -261,6 +458,11 @@ export function subscribeToLiveInventory(onUpdate: () => void): () => void {
       if (storeChannel) {
         try {
           supabase.removeChannel(storeChannel);
+        } catch {}
+      }
+      if (invoiceChannel) {
+        try {
+          supabase.removeChannel(invoiceChannel);
         } catch {}
       }
     }

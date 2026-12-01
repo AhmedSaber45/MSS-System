@@ -60,6 +60,7 @@ export interface MSSInvoiceItem {
   cost_snapshot: number;
   gross_profit: number;
   source_branch: MSSStockLocation;
+  notes?: string | null;
 
   // Enriched display fields
   brand?: string;
@@ -82,6 +83,7 @@ export interface NewMSSSaleItemInput {
   actual_sale_price: number;
   discount_amount?: number;
   source_branch?: MSSStockLocation;
+  notes?: string | null;
 }
 
 export interface MSSInvoice {
@@ -134,6 +136,8 @@ export interface MSSInvoice {
 
 export interface NewMSSSaleInput {
   device_id?: string;
+  reservation_id?: string;
+  quantity?: number;
   selling_branch: MSSStockLocation;
   subtotal?: number;
   actual_sale_price?: number;

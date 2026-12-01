@@ -263,7 +263,8 @@ export function extractModelSpecificationsAndNotes(
   // 3. Dynamic check for any other arbitrary fields on model object (e.g. battery, ports, etc.)
   const knownKeys = new Set([
     'id', 'brand', 'model_name', 'category', 'processor', 'ram',
-    'storage', 'gpu', 'screen_size', 'specifications', 'default_list_price',
+    'storage', 'gpu', 'screen_size', 'specifications',
+    'default_cost_price', 'default_list_price',
     'created_at', 'updated_at', '_synced', 'model_code'
   ]);
 

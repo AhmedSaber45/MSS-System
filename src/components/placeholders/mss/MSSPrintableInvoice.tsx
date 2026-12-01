@@ -56,6 +56,7 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
             cost_snapshot: invoice.cost_snapshot,
             gross_profit: invoice.gross_profit,
             source_branch: invoice.source_branch,
+            notes: null,
             brand: invoice.brand,
             model_name: invoice.model_name,
             category: invoice.category,
@@ -365,17 +366,18 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
                     const rawScreen = item.screen_size || (items.length === 1 ? invoice.screen_size : null);
                     const formattedScreen = rawScreen ? formatScreenSizeBadge(rawScreen) : null;
                     const hasSpecs = Boolean(processor || gpu || ram || storage || formattedScreen);
+                    const itemNote = typeof item.notes === 'string' && item.notes.trim() ? item.notes.trim() : null;
 
                     return (
                       <tr
                         key={item.id || idx}
-                        className="hover:bg-slate-50/50"
+                        className="hover:bg-slate-50/50 align-top"
                         style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}
                       >
                         <td className="py-2.5 px-2 text-center text-slate-500 font-mono text-xs tabular-nums">
                           {idx + 1}
                         </td>
-                        <td className="py-2.5 px-2.5 font-medium text-slate-900">
+                        <td className="py-2.5 px-2.5 font-medium text-slate-900 min-w-0">
                           <div className="space-y-1">
                             <span className="text-slate-950 font-bold text-xs sm:text-sm block leading-snug">
                               {item.brand} {item.model_name}
@@ -407,6 +409,16 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
                                     {formattedScreen}
                                   </span>
                                 )}
+                              </div>
+                            )}
+                            {itemNote && (
+                              <div
+                                data-testid="a4-item-note"
+                                className="mt-1 pt-1 border-t border-slate-200/80 text-[11px] text-slate-700 leading-relaxed whitespace-pre-wrap break-words"
+                                style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+                              >
+                                <span className="font-bold text-slate-800">ملحوظة: </span>
+                                <span>{itemNote}</span>
                               </div>
                             )}
                           </div>
@@ -625,6 +637,7 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
                 const rawScreen = item.screen_size || (items.length === 1 ? invoice.screen_size : null);
                 const formattedScreen = rawScreen ? formatScreenSizeBadge(rawScreen) : null;
                 const specsList = [processor, gpu, ram, storage, formattedScreen].filter(Boolean);
+                const itemNote = typeof item.notes === 'string' && item.notes.trim() ? item.notes.trim() : null;
 
                 return (
                   <div key={item.id || idx} className="space-y-0.5" style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
@@ -643,6 +656,16 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
                     ) : (
                       <p className="text-[10px] text-slate-500">
                         كمية بدون سيريال: {item.quantity} وحدات
+                      </p>
+                    )}
+                    {itemNote && (
+                      <p
+                        data-testid="thermal-item-note"
+                        className="text-[10px] text-slate-700 leading-snug bg-slate-50 border-r-2 border-slate-400 pr-1.5 py-0.5 whitespace-pre-wrap break-words"
+                        style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+                      >
+                        <span className="font-bold text-slate-900">ملحوظة: </span>
+                        <span>{itemNote}</span>
                       </p>
                     )}
                     <div className="flex justify-between text-slate-600 text-[10px]">

@@ -20,6 +20,19 @@ export function formatEGP(amount: number): string {
 }
 
 /**
+ * Format integer counts using Arabic-EG locale conventions
+ */
+export function formatArabicNumber(value: number): string {
+  if (typeof value !== 'number' || isNaN(value)) {
+    return new Intl.NumberFormat('ar-EG', { maximumFractionDigits: 0 }).format(0);
+  }
+  return new Intl.NumberFormat('ar-EG', {
+    style: 'decimal',
+    maximumFractionDigits: 0,
+  }).format(Math.max(0, Math.round(value)));
+}
+
+/**
  * Build a concise, clean specification string from item properties
  */
 export function getFormattedSpecs(item: PublicInventoryItem): string {

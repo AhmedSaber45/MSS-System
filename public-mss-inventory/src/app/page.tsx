@@ -13,15 +13,23 @@ import {
   fetchPublicInventory,
   subscribeToLiveInventory,
 } from '../services/publicInventoryService';
+import {
+  computeGlobalInventoryStats,
+  computeBranchInventoryStats,
+} from '../lib/inventoryStats';
 import type {
   PublicInventoryItem,
+  PublicSoldSummaryItem,
   DynamicStore,
   InventoryFilters,
   InventoryStats,
+  BranchInventoryStats,
 } from '../types/inventory';
 
 export default function PublicInventoryPage() {
   const [items, setItems] = useState<PublicInventoryItem[]>([]);
+  const [soldSummaries, setSoldSummaries] = useState<PublicSoldSummaryItem[]>([]);
+  const [hasAuthoritativeSoldData, setHasAuthoritativeSoldData] = useState<boolean>(false);
   const [stores, setStores] = useState<DynamicStore[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -47,6 +55,8 @@ export default function PublicInventoryPage() {
         setError(result.error);
       } else {
         setItems(result.items);
+        setSoldSummaries(result.soldSummaries);
+        setHasAuthoritativeSoldData(result.hasAuthoritativeSoldData);
         setStores(result.stores);
         setError(null);
       }
@@ -81,30 +91,25 @@ export default function PublicInventoryPage() {
     return Array.from(categorySet).sort();
   }, [items]);
 
-  // Derived inventory stats
-  const stats: InventoryStats = useMemo(() => {
-    const uniqueModelIds = new Set(items.map((i) => i.model_id));
-    let availableCount = 0;
-    let reservedCount = 0;
-    let soldCount = 0;
-    const branchSet = new Set<string>();
+  // Derived global inventory stats
+  const stats: InventoryStats = useMemo(
+    () => computeGlobalInventoryStats(items, soldSummaries, stores, hasAuthoritativeSoldData),
+    [items, soldSummaries, stores, hasAuthoritativeSoldData]
+  );
 
-    items.forEach((i) => {
-      if (i.branch_name) branchSet.add(i.branch_name);
-      if (i.status === 'AVAILABLE') availableCount += i.quantity || 1;
-      else if (i.status === 'RESERVED') reservedCount += i.quantity || 1;
-      else if (i.status === 'SOLD') soldCount += i.quantity || 1;
-    });
-
-    return {
-      totalModels: uniqueModelIds.size,
-      availableCount,
-      reservedCount,
-      soldCount,
-      totalDevices: availableCount + reservedCount + soldCount,
-      branchesCount: branchSet.size,
-    };
-  }, [items]);
+  // Derived branch-specific statistics when a branch is selected
+  const branchStats: BranchInventoryStats | null = useMemo(() => {
+    if (!filters.selectedBranch || filters.selectedBranch === 'all') {
+      return null;
+    }
+    return computeBranchInventoryStats(
+      items,
+      soldSummaries,
+      filters.selectedBranch,
+      stores,
+      hasAuthoritativeSoldData
+    );
+  }, [items, soldSummaries, filters.selectedBranch, stores, hasAuthoritativeSoldData]);
 
   // Filtered and sorted items
   const filteredItems = useMemo(() => {
@@ -203,8 +208,8 @@ export default function PublicInventoryPage() {
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
         
-        {/* Inventory Statistics */}
-        <StatsBanner stats={stats} />
+        {/* Inventory Statistics (Global or Branch-Specific) */}
+        <StatsBanner stats={stats} branchStats={branchStats} />
 
         {/* Search, Status, Branch, and Category Filters */}
         <SearchAndFilters

@@ -25,6 +25,7 @@ import {
   CircuitBoard,
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils';
+import { resolveModelCostPrice } from '@/lib/mssPricing';
 import { useNotification } from '@/context/NotificationContext';
 import { usePageRefresh } from '@/context/PageRefreshContext';
 import { mssCatalogService } from '@/services/mssCatalogService.ts';
@@ -353,7 +354,7 @@ export const CatalogView: React.FC = () => {
                   <th className="p-3.5">الماركة والموديل</th>
                   <th className="p-3.5">النوع</th>
                   <th className="p-3.5">المواصفات الأساسية (CPU / GPU / RAM / Storage)</th>
-                  <th className="p-3.5">السعر الاسترشادي</th>
+                  <th className="p-3.5">سعر التكلفة</th>
                   <th className="p-3.5 text-center">المتاح في الفروع</th>
                   <th className="p-3.5 text-center">الإجراءات</th>
                 </tr>
@@ -406,7 +407,22 @@ export const CatalogView: React.FC = () => {
                       </td>
 
                       <td className="p-3.5 font-mono font-bold text-slate-900 tabular-nums">
-                        {formatCurrency(m.default_list_price)}
+                        {(() => {
+                          const modelCost = resolveModelCostPrice(m);
+                          if (modelCost !== null) {
+                            return formatCurrency(modelCost);
+                          }
+                          return (
+                            <div>
+                              <span className="text-slate-400 font-normal text-xs">غير محدد</span>
+                              {(m.default_list_price || 0) > 0 && (
+                                <span className="block text-[10px] text-slate-400 font-normal mt-0.5">
+                                  استرشادي سابق: {formatCurrency(m.default_list_price)}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       <td className="p-3.5 text-center">
@@ -548,8 +564,28 @@ export const CatalogView: React.FC = () => {
 
                 <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs">
                   <div>
-                    <span className="text-slate-500 block text-[10px]">السعر الاسترشادي:</span>
-                    <strong className="text-slate-900 font-bold font-mono text-sm">{formatCurrency(m.default_list_price)}</strong>
+                    {(() => {
+                      const modelCost = resolveModelCostPrice(m);
+                      if (modelCost !== null) {
+                        return (
+                          <>
+                            <span className="text-slate-500 block text-[10px]">سعر التكلفة:</span>
+                            <strong className="text-slate-900 font-bold font-mono text-sm">{formatCurrency(modelCost)}</strong>
+                          </>
+                        );
+                      }
+                      return (
+                        <>
+                          <span className="text-slate-500 block text-[10px]">سعر التكلفة:</span>
+                          <span className="text-slate-400 text-xs font-normal">غير محدد</span>
+                          {(m.default_list_price || 0) > 0 && (
+                            <span className="block text-[10px] text-slate-400 font-normal">
+                              استرشادي سابق: {formatCurrency(m.default_list_price)}
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
 
                   <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold flex-wrap justify-end">

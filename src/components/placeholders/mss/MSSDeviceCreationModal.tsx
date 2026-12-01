@@ -13,6 +13,11 @@ import { mssCatalogService } from '@/services/mssCatalogService';
 import { useNotification } from '@/context/NotificationContext';
 import { getTodayLocalDateString } from '@/lib/dateValidation';
 import { formatCurrency } from '@/lib/utils';
+import {
+  resolveModelCostPrice,
+  getDefaultDeviceFormCost,
+  resolveNewDevicePricingOnModelChange,
+} from '@/lib/mssPricing';
 import type { MSSDevice, MSSDeviceStatus, MSSStockLocation } from '@/types/mssInventory';
 import type { MSSCatalogModel } from '@/types/mssCatalog';
 import { useMSSLocations } from '@/hooks/useMSSLocations';
@@ -45,6 +50,7 @@ export const MSSDeviceCreationModal: React.FC<MSSDeviceCreationModalProps> = ({
   const [catalogModels, setCatalogModels] = useState<MSSCatalogModel[]>([]);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const prevIsOpenRef = React.useRef(false);
+  const isCostManuallyEditedRef = React.useRef(false);
 
   // Form State: Default to BULK mode
   const [stockRegistrationMode, setStockRegistrationMode] = useState<'INDIVIDUAL' | 'BULK'>(initialMode);
@@ -88,10 +94,12 @@ export const MSSDeviceCreationModal: React.FC<MSSDeviceCreationModalProps> = ({
   // Initialize form state ONLY when modal transitions from closed to open
   useEffect(() => {
     if (isOpen && !prevIsOpenRef.current) {
+      isCostManuallyEditedRef.current = false;
       setStockRegistrationMode(initialMode);
       setFormSerial('');
       setFormQuantity(1);
       setFormCost('');
+      setFormListPrice('');
       setFormPurchaseDate(getTodayLocalDateString());
       setFormCondition('فرز أول ممتاز');
       setFormLocation(availableLocations[0] || '');
@@ -103,21 +111,19 @@ export const MSSDeviceCreationModal: React.FC<MSSDeviceCreationModalProps> = ({
         if (initialModelId) {
           setFormModelId(initialModelId);
           const m = models.find(x => x.id === initialModelId);
-          if (m && typeof m.default_list_price === 'number' && m.default_list_price > 0) {
-            setFormListPrice(m.default_list_price);
-          } else {
-            setFormListPrice('');
+          if (!isCostManuallyEditedRef.current) {
+            setFormCost(getDefaultDeviceFormCost(m));
           }
         } else if (models.length > 0) {
           setFormModelId(models[0].id);
-          if (typeof models[0].default_list_price === 'number' && models[0].default_list_price > 0) {
-            setFormListPrice(models[0].default_list_price);
-          } else {
-            setFormListPrice('');
+          if (!isCostManuallyEditedRef.current) {
+            setFormCost(getDefaultDeviceFormCost(models[0]));
           }
         } else {
           setFormModelId('');
-          setFormListPrice('');
+          if (!isCostManuallyEditedRef.current) {
+            setFormCost('');
+          }
         }
       });
     }
@@ -130,15 +136,18 @@ export const MSSDeviceCreationModal: React.FC<MSSDeviceCreationModalProps> = ({
     return catalogModels.find(m => m.id === formModelId) || null;
   }, [formModelId, catalogModels]);
 
-  // When model selection changes, automatically populate Offer Price from the selected model's configured selling price
+  // When model selection changes, populate Cost Price from model defaults (unless user customized cost).
+  // Selling/offer price remains strictly independent and is never populated from model cost.
   const handleModelChange = (modelId: string) => {
     setFormModelId(modelId);
     const m = catalogModels.find(x => x.id === modelId);
-    if (m && typeof m.default_list_price === 'number' && m.default_list_price > 0) {
-      setFormListPrice(m.default_list_price);
-    } else {
-      setFormListPrice('');
-    }
+    const resolved = resolveNewDevicePricingOnModelChange({
+      selectedModel: m,
+      currentCost: formCost,
+      currentListPrice: formListPrice,
+      isCostManuallyEdited: isCostManuallyEditedRef.current,
+    });
+    setFormCost(resolved.cost);
   };
 
   // Callback when a new model is created from the child modal
@@ -147,15 +156,17 @@ export const MSSDeviceCreationModal: React.FC<MSSDeviceCreationModalProps> = ({
     setIsAddModelOpen(false);
 
     // 2. Refresh models list immediately
-    const updatedModels = await loadCatalogModels();
+    await loadCatalogModels();
 
-    // 3. Automatically select the newly created model in the parent form
+    // 3. Automatically select the newly created model and populate Cost Price (never Offer/Selling price)
     setFormModelId(newModel.id);
-    if (typeof newModel.default_list_price === 'number' && newModel.default_list_price > 0) {
-      setFormListPrice(newModel.default_list_price);
-    } else {
-      setFormListPrice('');
-    }
+    const resolved = resolveNewDevicePricingOnModelChange({
+      selectedModel: newModel,
+      currentCost: formCost,
+      currentListPrice: formListPrice,
+      isCostManuallyEdited: isCostManuallyEditedRef.current,
+    });
+    setFormCost(resolved.cost);
 
     // 4. Show success notification
     showNotification({
@@ -396,11 +407,14 @@ export const MSSDeviceCreationModal: React.FC<MSSDeviceCreationModalProps> = ({
                   <Badge variant="default" size="sm">{selectedModel.category}</Badge>
                 </div>
                 <div className="text-left">
-                  <span className="text-[10px] text-slate-500 block">سعر البيع المعتمد</span>
+                  <span className="text-[10px] text-slate-500 block">سعر التكلفة الافتراضي</span>
                   <span className="font-mono font-bold text-slate-900 text-xs">
-                    {typeof selectedModel.default_list_price === 'number' && selectedModel.default_list_price > 0
-                      ? formatCurrency(selectedModel.default_list_price)
-                      : <span className="text-slate-400 font-normal italic">غير محدد</span>}
+                    {(() => {
+                      const costVal = resolveModelCostPrice(selectedModel);
+                      return costVal !== null && costVal > 0
+                        ? formatCurrency(costVal)
+                        : <span className="text-slate-400 font-normal italic">غير محدد</span>;
+                    })()}
                   </span>
                 </div>
               </div>
@@ -464,7 +478,7 @@ export const MSSDeviceCreationModal: React.FC<MSSDeviceCreationModalProps> = ({
             </div>
           ) : (
             <div className="p-3 bg-slate-50 border border-dashed border-slate-300 rounded-xl text-center text-slate-500 text-xs">
-              يرجى اختيار موديل من الكتالوج لعرض مواصفاته وسعره المعتمد تلقائياً
+              يرجى اختيار موديل من الكتالوج لعرض مواصفاته وسعر تكلفته تلقائياً
             </div>
           )}
 
@@ -529,7 +543,11 @@ export const MSSDeviceCreationModal: React.FC<MSSDeviceCreationModalProps> = ({
                 step="50"
                 value={formCost}
                 placeholder="0.00"
-                onChange={e => setFormCost(e.target.value === '' ? '' : Number(e.target.value))}
+                onChange={e => {
+                  const val = e.target.value;
+                  isCostManuallyEditedRef.current = val !== '';
+                  setFormCost(val === '' ? '' : Number(val));
+                }}
                 required
               />
             </div>

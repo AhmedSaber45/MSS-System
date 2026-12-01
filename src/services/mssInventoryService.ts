@@ -6,6 +6,7 @@ import { mssSyncService } from './mssSyncService.ts';
 import { backupService } from './backupService.ts';
 import { mssOperationalService } from './mssOperationalService.ts';
 import { aggregateInventorySummary } from './mssInventoryAggregation.ts';
+import { resolveModelCostPrice, resolveNewDevicePayloadPrices } from '../lib/mssPricing.ts';
 import type {
   MSSDevice,
   NewMSSDeviceInput,
@@ -188,23 +189,30 @@ export const mssInventoryService = {
 
         const cloudDevices: MSSDevice[] = data
           .filter((row: any) => !deletedIds.has(row.id))
-          .map((row: any) => ({
-            id: row.id,
-            serial_number: row.serial_number || null,
-            is_serialized: row.is_serialized !== undefined ? Boolean(row.is_serialized) : Boolean(row.serial_number),
-            quantity: Number(row.quantity) || 1,
-            model_id: row.model_id,
-            purchase_cost: Number(row.purchase_cost) || 0,
-            list_price: Number(row.list_price) || 0,
-            purchase_date: row.purchase_date,
-            physical_condition: row.physical_condition || 'فرز أول',
-            stock_location: row.stock_location as MSSStockLocation,
-            status: row.status as MSSDeviceStatus,
-            notes: row.notes || null,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-            _synced: true,
-          }));
+          .map((row: any) => {
+            const parsedQty = Number(row.quantity);
+            const resolvedQty =
+              row.quantity !== undefined && row.quantity !== null && Number.isFinite(parsedQty)
+                ? parsedQty
+                : 1;
+            return {
+              id: row.id,
+              serial_number: row.serial_number || null,
+              is_serialized: row.is_serialized !== undefined ? Boolean(row.is_serialized) : Boolean(row.serial_number),
+              quantity: resolvedQty,
+              model_id: row.model_id,
+              purchase_cost: Number(row.purchase_cost) || 0,
+              list_price: Number(row.list_price) || 0,
+              purchase_date: row.purchase_date,
+              physical_condition: row.physical_condition || 'فرز أول',
+              stock_location: row.stock_location as MSSStockLocation,
+              status: row.status as MSSDeviceStatus,
+              notes: row.notes || null,
+              created_at: row.created_at,
+              updated_at: row.updated_at,
+              _synced: true,
+            };
+          });
 
         // Merge pending devices that are not yet in cloud
         const cloudIds = new Set(cloudDevices.map(d => d.id));
@@ -337,14 +345,20 @@ export const mssInventoryService = {
       throw new Error(`تاريخ الشراء (${purchaseDate}) لا يمكن أن يكون في المستقبل. أقصى تاريخ مسموح هو اليوم (${today}).`);
     }
 
+    const resolvedPrices = resolveNewDevicePayloadPrices({
+      inputCost: input.purchase_cost,
+      inputListPrice: input.list_price,
+      model,
+    });
+
     const newDevice: MSSDevice = {
       id: newId,
       serial_number: serial,
       is_serialized: isSerialized,
       quantity: input.quantity && input.quantity > 0 ? Math.floor(input.quantity) : 1,
       model_id: input.model_id,
-      purchase_cost: input.purchase_cost,
-      list_price: typeof input.list_price === 'number' ? input.list_price : (model.default_list_price || 0),
+      purchase_cost: resolvedPrices.purchaseCost,
+      list_price: resolvedPrices.listPrice,
       purchase_date: purchaseDate,
       physical_condition: input.physical_condition?.trim() || 'فرز أول',
       stock_location: input.stock_location,
@@ -472,14 +486,20 @@ export const mssInventoryService = {
     const newId = generateUUID();
     const now = new Date().toISOString();
 
+    const resolvedBulkPrices = resolveNewDevicePayloadPrices({
+      inputCost: input.purchase_cost,
+      inputListPrice: input.list_price,
+      model,
+    });
+
     const bulkDevice: MSSDevice = {
       id: newId,
       serial_number: null,
       is_serialized: false,
       quantity: qty,
       model_id: input.model_id,
-      purchase_cost: input.purchase_cost,
-      list_price: typeof input.list_price === 'number' ? input.list_price : (model.default_list_price || 0),
+      purchase_cost: resolvedBulkPrices.purchaseCost,
+      list_price: resolvedBulkPrices.listPrice,
       purchase_date: purchaseDate,
       physical_condition: input.physical_condition?.trim() || 'فرز أول ممتاز',
       stock_location: input.stock_location,
@@ -820,9 +840,10 @@ export const mssInventoryService = {
       updated_at: new Date().toISOString(),
     };
 
+    let remoteSynced = false;
     // Try remote update
     try {
-      await supabase
+      const { error: remoteErr } = await supabase
         .from('mss_devices')
         .update({
           serial_number: updated.serial_number,
@@ -838,10 +859,16 @@ export const mssInventoryService = {
           notes: updated.notes,
         })
         .eq('id', id);
+      if (remoteErr) {
+        console.warn('Supabase update device error, cached locally for sync:', remoteErr);
+      } else {
+        remoteSynced = true;
+      }
     } catch (err) {
       console.warn('Supabase update device failed, cached locally:', err);
     }
 
+    updated._synced = remoteSynced;
     cached[index] = updated;
     saveCachedDevices(cached);
 
@@ -1184,8 +1211,8 @@ export const mssInventoryService = {
           is_serialized: false,
           quantity: delta,
           model_id: input.model_id,
-          purchase_cost: matching[0]?.purchase_cost || 0,
-          list_price: model.default_list_price || 0,
+          purchase_cost: matching[0]?.purchase_cost ?? (resolveModelCostPrice(model) ?? 0),
+          list_price: matching[0]?.list_price ?? 0,
           purchase_date: getTodayLocalDateString(),
           physical_condition: 'فرز أول ممتاز',
           stock_location: input.stock_location,
@@ -1511,6 +1538,19 @@ export const mssInventoryService = {
     const modelMap = new Map(models.map(m => [m.id, m]));
     const groupMap = new Map<string, MSSModelInventorySummary>();
 
+    // Track device IDs present in active invoices so bulk batches sold across multiple invoices
+    // are counted from authoritative invoice line items rather than a single device row snapshot
+    const invoiceDeviceIds = new Set<string>();
+    for (const inv of activeInvoices) {
+      if (Array.isArray(inv.items) && inv.items.length > 0) {
+        for (const it of inv.items) {
+          if (it.device_id) invoiceDeviceIds.add(it.device_id);
+        }
+      } else if (inv.device_id) {
+        invoiceDeviceIds.add(inv.device_id);
+      }
+    }
+
     // Track serialized device IDs already counted as SOLD in the devices list
     const recordedSoldDeviceIds = new Set<string>();
 
@@ -1558,8 +1598,10 @@ export const mssInventoryService = {
         acc.reserved_count += qty;
         acc.existing_units += qty;
       } else if (d.status === 'SOLD') {
-        acc.sold_count += qty;
-        if (d.id) recordedSoldDeviceIds.add(d.id);
+        if (isSer || !invoiceDeviceIds.has(d.id)) {
+          acc.sold_count += qty;
+          if (d.id) recordedSoldDeviceIds.add(d.id);
+        }
       } else if (d.status === 'MAINTENANCE') {
         acc.maintenance_count += qty;
         acc.existing_units += qty;
@@ -1574,7 +1616,7 @@ export const mssInventoryService = {
             device_id: inv.device_id,
             model_id: inv.model_id,
             serial_number: inv.serial_number,
-            quantity: 1,
+            quantity: Number(inv.items_count) || 1,
             source_branch: inv.source_branch || inv.selling_branch,
             brand: inv.brand,
             model_name: inv.model_name,

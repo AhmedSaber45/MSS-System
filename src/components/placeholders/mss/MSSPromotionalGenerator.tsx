@@ -527,6 +527,7 @@ export const MSSPromotionalGenerator: React.FC<MSSPromotionalGeneratorProps> = (
             model_name: it.model_name,
             brand: it.brand,
             category: 'لابتوب',
+            default_cost_price: null,
             default_list_price: it.price || 0,
             created_at: '',
             updated_at: '',

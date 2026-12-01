@@ -4,7 +4,7 @@ import { validateDateRange, getTodayLocalDateString } from '../lib/dateValidatio
 import { roundMoney } from '../lib/accounting.ts';
 import { mssInventoryService } from './mssInventoryService.ts';
 import { mssCatalogService } from './mssCatalogService.ts';
-import { mssSyncService } from './mssSyncService.ts';
+import { mssSyncService, isMissingNotesColumnError } from './mssSyncService.ts';
 import { backupService } from './backupService.ts';
 import { mssOperationalService } from './mssOperationalService.ts';
 import type { MSSDevice } from '../types/mssInventory.ts';
@@ -66,6 +66,7 @@ function normalizeInvoiceItems(inv: MSSInvoice): MSSInvoice {
     cost_snapshot: inv.cost_snapshot,
     gross_profit: inv.gross_profit,
     source_branch: inv.source_branch,
+    notes: null,
     brand: inv.brand,
     model_name: inv.model_name,
     category: inv.category,
@@ -299,9 +300,22 @@ export const mssCommerceService = {
 
         const cloudInvoices: MSSInvoice[] = data.map((row: any) => {
           let mappedItems: MSSInvoiceItem[] | undefined = undefined;
+          const localMatch = localCachedMap.get(row.id) || localCachedMap.get(row.invoice_number);
           if (Array.isArray(row.items) && row.items.length > 0) {
             mappedItems = row.items.map((it: any) => {
               const itemModel = modelMap.get(it.model_id);
+              const localItemMatch = localMatch?.items?.find(
+                (li) =>
+                  li.id === it.id ||
+                  (it.device_id &&
+                    li.device_id === it.device_id &&
+                    (li.serial_number || null) === (it.serial_number || null))
+              );
+              const resolvedNotes =
+                it.notes !== undefined
+                  ? (typeof it.notes === 'string' && it.notes.trim() ? it.notes : null)
+                  : (localItemMatch?.notes ?? null);
+
               return {
                 id: it.id,
                 invoice_id: it.invoice_id,
@@ -317,6 +331,7 @@ export const mssCommerceService = {
                 cost_snapshot: Number(it.cost_snapshot) || 0,
                 gross_profit: Number(it.gross_profit) || 0,
                 source_branch: it.source_branch,
+                notes: resolvedNotes,
                 brand: itemModel?.brand || '',
                 model_name: itemModel?.model_name || '',
                 category: itemModel?.category,
@@ -329,7 +344,6 @@ export const mssCommerceService = {
             });
           } else {
             // Check if local cache has preserved multi-device items for this invoice
-            const localMatch = localCachedMap.get(row.id) || localCachedMap.get(row.invoice_number);
             if (localMatch && Array.isArray(localMatch.items) && localMatch.items.length > 0) {
               mappedItems = localMatch.items;
             }
@@ -566,6 +580,7 @@ export const mssCommerceService = {
       rawItems = [
         {
           device_id: input.device_id,
+          quantity: input.quantity,
           actual_sale_price: Number(input.actual_sale_price) || 0,
           discount_amount: input.discount_amount,
         },
@@ -596,6 +611,8 @@ export const mssCommerceService = {
     // 3. Validate stock availability and calculate line items
     interface ProcessedSaleItem {
       device: any;
+      isSerialized: boolean;
+      availableQty: number;
       quantity: number;
       unitPrice: number;
       listPriceSnapshot: number;
@@ -604,11 +621,16 @@ export const mssCommerceService = {
       costSnapshot: number;
       grossProfit: number;
       sourceBranch: MSSStockLocation;
+      notes: string | null;
       activeReservation?: MSSReservation;
+      alreadyDeductedByReservation?: boolean;
     }
 
     const processedItems: ProcessedSaleItem[] = [];
     const reservations = await this.getReservations();
+    const explicitReservation = input.reservation_id
+      ? reservations.find(r => r.id === input.reservation_id && r.status === 'ACTIVE')
+      : undefined;
 
     for (const item of rawItems) {
       if (!item.device_id) {
@@ -625,14 +647,19 @@ export const mssCommerceService = {
         throw new Error(`الجهاز ${serialDisplay} مباع مسبقاً ولا يمكن بيعه مجدداً.`);
       }
 
-      let activeRes: MSSReservation | undefined = undefined;
+      let activeRes: MSSReservation | undefined = explicitReservation;
+      let alreadyDeductedByReservation = false;
+
       if (device.status === 'RESERVED') {
-        activeRes = reservations.find(
-          r =>
-            (r.device_id === device.id ||
-              (Boolean(device.serial_number) && r.serial_number === device.serial_number)) &&
-            r.status === 'ACTIVE'
-        );
+        if (!activeRes) {
+          activeRes = reservations.find(
+            r =>
+              (r.device_id === device.id ||
+                (Boolean(device.serial_number) && r.serial_number === device.serial_number) ||
+                (Array.isArray(r.items) && r.items.some(ri => ri.device_id === device.id))) &&
+              r.status === 'ACTIVE'
+          );
+        }
         if (activeRes) {
           const saleCustomer = input.customer_name?.trim() || '';
           if (!saleCustomer || !activeRes.customer_name.includes(saleCustomer)) {
@@ -645,7 +672,8 @@ export const mssCommerceService = {
         }
       }
 
-      const isBulk = !device.is_serialized || Boolean(device.quantity && device.quantity > 1);
+      const isSerializedUnit = Boolean(device.is_serialized && device.serial_number);
+      const isBulk = !isSerializedUnit || Boolean(device.quantity && device.quantity > 1);
       let reqQuantity = 1;
       if (isBulk) {
         if (item.quantity === undefined || item.quantity === null) {
@@ -665,9 +693,15 @@ export const mssCommerceService = {
         }
         reqQuantity = 1;
       }
-      const availableQty = device.quantity && device.quantity > 0 ? device.quantity : 1;
 
-      if (reqQuantity > availableQty) {
+      const availableQty = isSerializedUnit
+        ? 1
+        : (device.quantity !== undefined && device.quantity !== null ? Math.max(0, Number(device.quantity) || 0) : 1);
+
+      if (explicitReservation && device.status === 'AVAILABLE' && !isSerializedUnit) {
+        // Partial bulk reservation already decremented `device.quantity` at reservation creation time
+        alreadyDeductedByReservation = true;
+      } else if (reqQuantity > availableQty) {
         throw new Error(
           `الكمية المطلوبة (${reqQuantity}) أكبر من المخزون المتاح (${availableQty}) للموديل (${device.model_name || ''})`
         );
@@ -698,9 +732,13 @@ export const mssCommerceService = {
       const costSnapshot = device.purchase_cost * reqQuantity;
       const grossProfit = actualSalePrice - costSnapshot;
       const sourceBranch = item.source_branch || device.stock_location;
+      const itemNotes =
+        typeof item.notes === 'string' && item.notes.trim() ? item.notes.trim() : null;
 
       processedItems.push({
         device,
+        isSerialized: isSerializedUnit,
+        availableQty,
         quantity: reqQuantity,
         unitPrice,
         listPriceSnapshot,
@@ -709,7 +747,9 @@ export const mssCommerceService = {
         costSnapshot,
         grossProfit,
         sourceBranch,
+        notes: itemNotes,
         activeReservation: activeRes,
+        alreadyDeductedByReservation,
       });
     }
 
@@ -743,6 +783,7 @@ export const mssCommerceService = {
       cost_snapshot: p.costSnapshot,
       gross_profit: p.grossProfit,
       source_branch: p.sourceBranch,
+      notes: p.notes,
       brand: p.device.brand,
       model_name: p.device.model_name,
       category: p.device.category,
@@ -914,25 +955,34 @@ export const mssCommerceService = {
         schedulesToStore.forEach(s => (s.invoice_id = data.id));
         constructedItems.forEach(it => (it.invoice_id = data.id));
 
-        const { error: itemsError } = await supabase.from('mss_invoice_items').insert(
-          constructedItems.map(it => ({
-            invoice_id: data.id,
-            device_id: it.device_id || null,
-            model_id: it.model_id,
-            serial_number: it.serial_number || null,
-            quantity: it.quantity,
-            list_price_snapshot: it.list_price_snapshot,
-            unit_price: it.unit_price,
-            discount_amount: it.discount_amount,
-            actual_sale_price: it.actual_sale_price,
-            cost_snapshot: it.cost_snapshot,
-            gross_profit: it.gross_profit,
-            source_branch: it.source_branch,
-          }))
-        );
+        const itemRowsWithNotes = constructedItems.map(it => ({
+          invoice_id: data.id,
+          device_id: it.device_id || null,
+          model_id: it.model_id,
+          serial_number: it.serial_number || null,
+          quantity: it.quantity,
+          list_price_snapshot: it.list_price_snapshot,
+          unit_price: it.unit_price,
+          discount_amount: it.discount_amount,
+          actual_sale_price: it.actual_sale_price,
+          cost_snapshot: it.cost_snapshot,
+          gross_profit: it.gross_profit,
+          source_branch: it.source_branch,
+          notes: it.notes || null,
+        }));
 
-        if (itemsError) {
-          console.error('CRITICAL: Supabase mss_invoice_items insert failed:', itemsError);
+        const { error: itemsError } = await supabase.from('mss_invoice_items').insert(itemRowsWithNotes);
+        let finalItemsError = itemsError;
+
+        if (finalItemsError && isMissingNotesColumnError(finalItemsError)) {
+          console.warn('mss_invoice_items.notes column missing remotely; retrying insert without notes column and keeping notes locally');
+          const fallbackRows = itemRowsWithNotes.map(({ notes: _n, ...rest }) => rest);
+          const retryRes = await supabase.from('mss_invoice_items').insert(fallbackRows);
+          finalItemsError = retryRes.error;
+        }
+
+        if (finalItemsError) {
+          console.error('CRITICAL: Supabase mss_invoice_items insert failed:', finalItemsError);
         }
       }
     } catch (err) {
@@ -940,21 +990,53 @@ export const mssCommerceService = {
     }
 
     // 8. Atomically update inventory devices & fulfill reservations
-    for (const p of processedItems) {
-      if (p.device.quantity && p.device.quantity > p.quantity) {
-        await mssInventoryService.updateDevice(p.device.id, {
-          quantity: p.device.quantity - p.quantity,
-        });
-      } else {
-        await mssInventoryService.updateDevice(p.device.id, {
-          status: 'SOLD',
-          quantity: 0,
-        });
-      }
+    const deductedRemoteMap: Record<string, boolean> = {};
+    const appliedSnapshots: Array<{ id: string; status: any; quantity?: number }> = [];
 
-      if (p.activeReservation) {
-        await this.updateReservationStatus(p.activeReservation.id, 'FULFILLED');
+    try {
+      for (const p of processedItems) {
+        if (p.alreadyDeductedByReservation) {
+          deductedRemoteMap[p.device.id] = true;
+        } else {
+          appliedSnapshots.push({
+            id: p.device.id,
+            status: p.device.status,
+            quantity: p.device.quantity,
+          });
+
+          const remainingQty = p.availableQty - p.quantity;
+          let updatedDev: MSSDevice;
+          if (!p.isSerialized && remainingQty > 0) {
+            updatedDev = await mssInventoryService.updateDevice(p.device.id, {
+              quantity: remainingQty,
+              status: 'AVAILABLE',
+            });
+          } else {
+            updatedDev = await mssInventoryService.updateDevice(p.device.id, {
+              status: 'SOLD',
+              quantity: Math.max(1, p.quantity),
+            });
+          }
+          deductedRemoteMap[p.device.id] = Boolean(updatedDev._synced);
+        }
+
+        if (p.activeReservation) {
+          await this.updateReservationStatus(p.activeReservation.id, 'FULFILLED');
+        }
       }
+    } catch (deductErr) {
+      // Rollback any earlier device updates in this sale so inventory stays consistent on failure
+      for (const snap of appliedSnapshots.reverse()) {
+        try {
+          await mssInventoryService.updateDevice(snap.id, {
+            status: snap.status,
+            quantity: snap.quantity,
+          });
+        } catch (rbErr) {
+          console.error('CRITICAL: Failed to rollback device after sale failure:', snap.id, rbErr);
+        }
+      }
+      throw deductErr;
     }
 
     // 9. Update local caches
@@ -970,11 +1052,18 @@ export const mssCommerceService = {
       saveCachedSchedules([...getCachedSchedules(), ...schedulesToStore]);
     }
 
-    // 10. Queue in Outbox
+    // 10. Queue in Outbox with explicit per-device remote deduction status to guarantee idempotency
+    const outboxPayload = {
+      ...newInvoice,
+      items: constructedItems.map(it => ({ ...it })),
+      _inventory_deducted_remote: Object.values(deductedRemoteMap).every(Boolean),
+      _deducted_remote_map: deductedRemoteMap,
+    };
+
     mssSyncService
       .queueOperation(
         'SALE_CREATE',
-        newInvoice,
+        outboxPayload,
         constructedItems.length > 1
           ? `بيع فاتورة متعددة (${constructedItems.length} أجهزة) برقم ${newInvoice.invoice_number}`
           : newInvoice.serial_number
@@ -1930,9 +2019,10 @@ export const mssCommerceService = {
           const dev = await mssInventoryService.getDeviceById(it.device_id);
           if (dev) {
             if (!dev.is_serialized && dev.quantity !== undefined) {
+              const activeRemaining = dev.status === 'AVAILABLE' ? Math.max(0, Number(dev.quantity) || 0) : 0;
               await mssInventoryService.updateDevice(dev.id, {
                 status: 'AVAILABLE',
-                quantity: dev.quantity + (it.quantity || 1),
+                quantity: activeRemaining + (it.quantity || 1),
               });
             } else {
               await mssInventoryService.updateDevice(dev.id, {
@@ -2219,11 +2309,12 @@ export const mssCommerceService = {
           const dev = await mssInventoryService.getDeviceById(it.device_id);
           if (dev) {
             if (!dev.is_serialized && dev.quantity !== undefined) {
+              const activeRemaining = dev.status === 'AVAILABLE' ? Math.max(0, Number(dev.quantity) || 0) : 0;
               await mssInventoryService.updateDevice(dev.id, {
                 status: input.new_status || 'AVAILABLE',
                 stock_location: input.restock_location,
                 physical_condition: input.new_condition?.trim() || 'فرز أول ممتاز',
-                quantity: dev.quantity + (it.quantity || 1),
+                quantity: activeRemaining + (it.quantity || 1),
               });
             } else {
               await mssInventoryService.updateDevice(dev.id, {

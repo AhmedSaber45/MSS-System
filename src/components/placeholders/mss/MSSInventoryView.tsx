@@ -16,6 +16,7 @@ import { mssInventoryService } from '@/services/mssInventoryService';
 import { mssCatalogService } from '@/services/mssCatalogService';
 import { formatCurrency, formatDate, cn } from '@/lib/utils';
 import { getTodayLocalDateString } from '@/lib/dateValidation';
+import { resolveModelCostPrice } from '@/lib/mssPricing';
 import type {
   MSSDevice,
   MSSDeviceStatus,
@@ -342,12 +343,13 @@ export const MSSInventoryView: React.FC = () => {
     setIsAddModalOpen(true);
   };
 
-  // When model selection changes in Add modal, auto-fill list price
+  // When model selection changes in Add modal, auto-fill cost price only (never selling/offer price)
   const handleModelChange = (modelId: string) => {
     setFormModelId(modelId);
     const m = catalogModels.find(x => x.id === modelId);
-    if (m && (!formListPrice || formListPrice === 0)) {
-      setFormListPrice(m.default_list_price);
+    const defaultCost = resolveModelCostPrice(m);
+    if (m && (!formCost || formCost === 0) && defaultCost !== null && defaultCost > 0) {
+      setFormCost(defaultCost);
     }
   };
 

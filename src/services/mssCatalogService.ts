@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase.ts';
 import { backupService } from './backupService.ts';
 import { generateUUID, safeStorage } from '../lib/utils.ts';
+import { isMissingDefaultCostColumnError } from '../lib/mssPricing.ts';
 import type {
   MSSCatalogModel,
   NewMSSModelInput,
@@ -115,6 +116,7 @@ export const mssCatalogService = {
             storage: model.storage,
             screen_size: model.screen_size,
             specifications: model.specifications,
+            default_cost_price: model.default_cost_price ?? null,
             default_list_price: model.default_list_price,
             created_at: model.created_at,
             updated_at: model.updated_at,
@@ -122,6 +124,8 @@ export const mssCatalogService = {
 
         if (!error) {
           unmarkModelPending(id);
+        } else if (isMissingDefaultCostColumnError(error)) {
+          console.warn(`Sync pending model ${id} waiting for migration 20261201_mss_model_cost_price.sql:`, error.message);
         }
       } catch (err) {
         console.warn(`Sync pending model ${id} failed:`, err);
@@ -162,6 +166,10 @@ export const mssCatalogService = {
           storage: row.storage,
           screen_size: row.screen_size,
           specifications: row.specifications,
+          default_cost_price:
+            row.default_cost_price !== undefined && row.default_cost_price !== null
+              ? Number(row.default_cost_price)
+              : null,
           default_list_price: Number(row.default_list_price) || 0,
           created_at: row.created_at,
           updated_at: row.updated_at,
@@ -259,10 +267,25 @@ export const mssCatalogService = {
 
     if (!brand) throw new Error('الماركة (Brand) مطلوبة');
     if (!modelName) throw new Error('اسم الموديل (Model Name) مطلوب');
-    if (input.default_list_price < 0) throw new Error('السعر الاسترشادي لا يمكن أن يكون سالباً');
+    if (
+      input.default_cost_price !== undefined &&
+      input.default_cost_price !== null &&
+      input.default_cost_price < 0
+    ) {
+      throw new Error('سعر التكلفة لا يمكن أن يكون سالباً');
+    }
+    if (input.default_list_price !== undefined && input.default_list_price < 0) {
+      throw new Error('السعر الاسترشادي لا يمكن أن يكون سالباً');
+    }
 
     const newId = generateUUID();
     const now = new Date().toISOString();
+    const resolvedCost =
+      input.default_cost_price !== undefined && input.default_cost_price !== null
+        ? Number(input.default_cost_price)
+        : 0;
+    const resolvedLegacyList =
+      typeof input.default_list_price === 'number' ? Number(input.default_list_price) : 0;
 
     const newModel: MSSCatalogModel = {
       id: newId,
@@ -275,7 +298,8 @@ export const mssCatalogService = {
       storage: input.storage?.trim() || null,
       screen_size: input.screen_size?.trim() || null,
       specifications: input.specifications?.trim() || null,
-      default_list_price: input.default_list_price,
+      default_cost_price: resolvedCost,
+      default_list_price: resolvedLegacyList,
       created_at: now,
       updated_at: now,
     };
@@ -296,6 +320,7 @@ export const mssCatalogService = {
           storage: newModel.storage,
           screen_size: newModel.screen_size,
           specifications: newModel.specifications,
+          default_cost_price: newModel.default_cost_price,
           default_list_price: newModel.default_list_price,
         })
         .select()
@@ -309,12 +334,20 @@ export const mssCatalogService = {
         newModel._synced = true;
         unmarkModelPending(newModel.id);
       } else if (error) {
+        if (isMissingDefaultCostColumnError(error)) {
+          throw new Error(
+            'عمود سعر التكلفة للموديل (default_cost_price) غير موجود بعد في قاعدة البيانات السحابية. يرجى تطبيق ملف الترحيل 20261201_mss_model_cost_price.sql أولاً.'
+          );
+        }
         console.warn('Supabase insert model failed with error, cached locally for sync:', error.message);
         remoteSaved = false;
         newModel._synced = false;
         markModelPending(newModel.id);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.message?.includes('default_cost_price')) {
+        throw err;
+      }
       console.warn('Supabase insert model network error, cached locally for sync:', err);
       remoteSaved = false;
       newModel._synced = false;
@@ -346,11 +379,23 @@ export const mssCatalogService = {
     const index = cached.findIndex(m => m.id === id);
     if (index < 0) throw new Error('الموديل غير موجود في الكتالوج');
 
+    if (
+      input.default_cost_price !== undefined &&
+      input.default_cost_price !== null &&
+      input.default_cost_price < 0
+    ) {
+      throw new Error('سعر التكلفة لا يمكن أن يكون سالباً');
+    }
     if (input.default_list_price !== undefined && input.default_list_price < 0) {
       throw new Error('السعر الاسترشادي لا يمكن أن يكون سالباً');
     }
 
     const current = cached[index];
+    const resolvedUpdatedCost =
+      input.default_cost_price !== undefined
+        ? (input.default_cost_price === null ? null : Number(input.default_cost_price))
+        : (current.default_cost_price ?? null);
+
     const updated: MSSCatalogModel = {
       ...current,
       brand: input.brand?.trim() ?? current.brand,
@@ -362,13 +407,14 @@ export const mssCatalogService = {
       storage: input.storage !== undefined ? input.storage.trim() || null : current.storage,
       screen_size: input.screen_size !== undefined ? input.screen_size.trim() || null : current.screen_size,
       specifications: input.specifications !== undefined ? input.specifications.trim() || null : current.specifications,
-      default_list_price: input.default_list_price ?? current.default_list_price,
+      default_cost_price: resolvedUpdatedCost,
+      default_list_price: input.default_list_price !== undefined ? input.default_list_price : current.default_list_price,
       updated_at: new Date().toISOString(),
     };
 
-    // Try remote update
+    // Try remote update (Never modifies or propagates to any existing mss_devices records)
     try {
-      await supabase
+      const { error } = await supabase
         .from('mss_models')
         .update({
           brand: updated.brand,
@@ -380,11 +426,31 @@ export const mssCatalogService = {
           storage: updated.storage,
           screen_size: updated.screen_size,
           specifications: updated.specifications,
+          default_cost_price: updated.default_cost_price,
           default_list_price: updated.default_list_price,
         })
         .eq('id', id);
-    } catch (err) {
+
+      if (error) {
+        if (isMissingDefaultCostColumnError(error)) {
+          throw new Error(
+            'عمود سعر التكلفة للموديل (default_cost_price) غير موجود بعد في قاعدة البيانات السحابية. يرجى تطبيق ملف الترحيل 20261201_mss_model_cost_price.sql أولاً.'
+          );
+        }
+        console.warn('Supabase update model error, cached locally:', error.message);
+        updated._synced = false;
+        markModelPending(id);
+      } else {
+        updated._synced = true;
+        unmarkModelPending(id);
+      }
+    } catch (err: any) {
+      if (err?.message?.includes('default_cost_price')) {
+        throw err;
+      }
       console.warn('Supabase update model failed, cached locally:', err);
+      updated._synced = false;
+      markModelPending(id);
     }
 
     cached[index] = updated;
@@ -432,11 +498,10 @@ export const mssCatalogService = {
     try {
       const { data, error } = await supabase
         .from('mss_devices')
-        .select('id, model_id, stock_location, status');
+        .select('id, model_id, stock_location, status, quantity, is_serialized, serial_number');
 
       if (!error && Array.isArray(data)) {
         devices = data;
-        localStorage.setItem(MSS_DEVICES_CACHE_KEY, JSON.stringify(devices));
         isCloud = true;
       }
     } catch (err) {
@@ -452,6 +517,9 @@ export const mssCatalogService = {
     devices.forEach((d: any) => {
       const modelId = d.model_id;
       if (!modelId) return;
+
+      const parsedQty = Number(d.quantity);
+      const qty = Number.isFinite(parsedQty) ? Math.max(0, parsedQty) : 1;
 
       if (!availabilityMap[modelId]) {
         availabilityMap[modelId] = {
@@ -471,18 +539,18 @@ export const mssCatalogService = {
             availabilityMap[modelId].branch_availability = {};
           }
           availabilityMap[modelId].branch_availability![d.stock_location] =
-            (availabilityMap[modelId].branch_availability![d.stock_location] || 0) + 1;
+            (availabilityMap[modelId].branch_availability![d.stock_location] || 0) + qty;
         }
         if (d.stock_location === 'محل 1') {
-          availabilityMap[modelId].available_shop1++;
+          availabilityMap[modelId].available_shop1 += qty;
         } else if (d.stock_location === 'محل 2') {
-          availabilityMap[modelId].available_shop2++;
+          availabilityMap[modelId].available_shop2 += qty;
         }
-        availabilityMap[modelId].total_available++;
+        availabilityMap[modelId].total_available += qty;
       } else if (d.status === 'RESERVED') {
-        availabilityMap[modelId].reserved_count++;
+        availabilityMap[modelId].reserved_count += qty;
       } else if (d.status === 'SOLD') {
-        availabilityMap[modelId].sold_count++;
+        availabilityMap[modelId].sold_count += qty;
       }
     });
 

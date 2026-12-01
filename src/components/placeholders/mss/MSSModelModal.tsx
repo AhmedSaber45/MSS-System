@@ -6,6 +6,8 @@ import { Select } from '@/components/common/Select';
 import { Spinner } from '@/components/common/Spinner';
 import { LaptopSpecQuickSelect } from '@/components/common/LaptopSpecQuickSelect';
 import { useNotification } from '@/context/NotificationContext';
+import { formatCurrency } from '@/lib/utils';
+import { resolveModelPricingForEdit } from '@/lib/mssPricing';
 import { mssCatalogService } from '@/services/mssCatalogService';
 import type { MSSCatalogModel, MSSCategory, NewMSSModelInput } from '@/types/mssCatalog';
 import { CheckCircle, Laptop, Monitor, Layers } from 'lucide-react';
@@ -40,7 +42,7 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
   const [brand, setBrand] = useState('');
   const [modelName, setModelName] = useState('');
   const [category, setCategory] = useState<MSSCategory>('لابتوب');
-  const [defaultListPrice, setDefaultListPrice] = useState<number>(0);
+  const [defaultCostPrice, setDefaultCostPrice] = useState<number | ''>('');
 
   // Laptop & Generic Fields
   const [processor, setProcessor] = useState('');
@@ -101,7 +103,8 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
         setBrand(modelToEdit.brand || '');
         setModelName(modelToEdit.model_name || '');
         setCategory(modelToEdit.category || 'لابتوب');
-        setDefaultListPrice(modelToEdit.default_list_price || 0);
+        const editPricing = resolveModelPricingForEdit(modelToEdit);
+        setDefaultCostPrice(editPricing.initialCostInput);
 
         if (modelToEdit.category === 'شاشة') {
           // Parse monitor specifications
@@ -152,7 +155,7 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
         setBrand('');
         setModelName('');
         setCategory('لابتوب');
-        setDefaultListPrice(0);
+        setDefaultCostPrice('');
 
         setProcessor('');
         setGpu('');
@@ -198,11 +201,12 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
       return;
     }
 
-    if (defaultListPrice < 0) {
+    const numericCost = defaultCostPrice === '' ? null : Number(defaultCostPrice);
+    if (numericCost !== null && (Number.isNaN(numericCost) || numericCost < 0)) {
       showNotification({
         type: 'warning',
         title: 'السعر غير صالح',
-        message: 'السعر الاسترشادي لا يمكن أن يكون سالباً',
+        message: 'سعر التكلفة لا يمكن أن يكون سالباً',
       });
       return;
     }
@@ -220,6 +224,9 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
     setIsSubmitting(true);
     try {
       let inputData: NewMSSModelInput;
+      // Preserve pre-existing legacy default_list_price on edit; set 0 for brand-new models
+      const preservedListPrice = modelToEdit ? modelToEdit.default_list_price : 0;
+      const resolvedCostToSave = modelToEdit ? numericCost : (numericCost ?? 0);
 
       if (category === 'شاشة') {
         const constructedScreenSize = buildScreenSummary(
@@ -249,7 +256,8 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
           storage: modelToEdit ? '' : undefined,
           screen_size: constructedScreenSize || undefined,
           specifications: constructedSpecs || undefined,
-          default_list_price: defaultListPrice,
+          default_cost_price: resolvedCostToSave,
+          default_list_price: preservedListPrice,
         };
       } else if (category === 'لابتوب') {
         inputData = {
@@ -262,7 +270,8 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
           storage: storage.trim() || (modelToEdit ? '' : undefined),
           screen_size: screenSize.trim() || (modelToEdit ? '' : undefined),
           specifications: specifications.trim() || (modelToEdit ? '' : undefined),
-          default_list_price: defaultListPrice,
+          default_cost_price: resolvedCostToSave,
+          default_list_price: preservedListPrice,
         };
       } else {
         // أخرى (Other)
@@ -276,7 +285,8 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
           storage: storage.trim() || (modelToEdit ? '' : undefined),
           screen_size: screenSize.trim() || (modelToEdit ? '' : undefined),
           specifications: specifications.trim() || (modelToEdit ? '' : undefined),
-          default_list_price: defaultListPrice,
+          default_cost_price: resolvedCostToSave,
+          default_list_price: preservedListPrice,
         };
       }
 
@@ -701,17 +711,26 @@ export const MSSModelModal: React.FC<MSSModelModalProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3 border-t border-slate-200">
           <div>
             <label className="font-bold text-slate-700 block mb-1">
-              السعر الاسترشادي الافتراضي (EGP)
+              سعر التكلفة (EGP)
             </label>
             <Input
               type="number"
               min="0"
               step="50"
-              value={defaultListPrice}
-              onChange={e => setDefaultListPrice(Math.max(0, parseFloat(e.target.value) || 0))}
+              placeholder="0"
+              value={defaultCostPrice}
+              onChange={e => {
+                const raw = e.target.value;
+                setDefaultCostPrice(raw === '' ? '' : Math.max(0, parseFloat(raw) || 0));
+              }}
               className="font-mono font-bold"
-              required
+              required={!modelToEdit}
             />
+            {modelToEdit && resolveModelPricingForEdit(modelToEdit).hasAmbiguousLegacyListPrice && (
+              <p className="text-[11px] text-amber-700 mt-1 leading-snug">
+                السعر الاسترشادي السابق المحفوظ: {formatCurrency(modelToEdit.default_list_price)} (لا يُستخدم كتكلفة تلقائياً).
+              </p>
+            )}
           </div>
 
           <div className="md:col-span-2">

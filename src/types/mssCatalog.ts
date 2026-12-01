@@ -11,6 +11,7 @@ export interface MSSCatalogModel {
   storage?: string | null;
   screen_size?: string | null;
   specifications?: string | null;
+  default_cost_price?: number | null;
   default_list_price: number;
   created_at: string;
   updated_at: string;
@@ -27,7 +28,8 @@ export interface NewMSSModelInput {
   storage?: string;
   screen_size?: string;
   specifications?: string;
-  default_list_price: number;
+  default_cost_price?: number | null;
+  default_list_price?: number;
 }
 
 export interface UpdateMSSModelInput {
@@ -40,6 +42,7 @@ export interface UpdateMSSModelInput {
   storage?: string;
   screen_size?: string;
   specifications?: string;
+  default_cost_price?: number | null;
   default_list_price?: number;
 }
 

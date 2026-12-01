@@ -4,6 +4,7 @@ import { Button } from '@/components/common/Button';
 import { Badge } from '@/components/common/Badge';
 import { Spinner } from '@/components/common/Spinner';
 import { formatCurrency } from '@/lib/utils';
+import { resolveModelCostPrice } from '@/lib/mssPricing';
 import type { MSSCatalogModel } from '@/types/mssCatalog';
 import type { MSSModelInventorySummary } from '@/types/mssInventory';
 import { mssCatalogService } from '@/services/mssCatalogService';
@@ -113,7 +114,8 @@ export const MSSModelSpecsModal: React.FC<MSSModelSpecsModalProps> = ({
   const displayName = resolvedModel?.model_name || summary?.model_name || 'موديل غير محدد';
   const displayCategory = resolvedModel?.category || summary?.category || 'أخرى';
   const displayCode = (resolvedModel as any)?.model_code || summary?.model_code || '';
-  const listPrice = resolvedModel?.default_list_price || 0;
+  const modelCostPrice = resolveModelCostPrice(resolvedModel);
+  const legacyListPrice = modelCostPrice === null ? (resolvedModel?.default_list_price || 0) : 0;
 
   const { specs, notes } = extractModelSpecificationsAndNotes(resolvedModel);
 
@@ -154,14 +156,21 @@ export const MSSModelSpecsModal: React.FC<MSSModelSpecsModalProps> = ({
             )}
           </div>
 
-          {listPrice > 0 && (
+          {modelCostPrice !== null && modelCostPrice > 0 ? (
             <div className="text-right bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg shrink-0">
-              <span className="text-[10px] text-emerald-700 block font-medium">السعر الاسترشادي</span>
+              <span className="text-[10px] text-emerald-700 block font-medium">سعر التكلفة</span>
               <span className="font-bold text-sm text-emerald-900 font-mono">
-                {formatCurrency(listPrice)}
+                {formatCurrency(modelCostPrice)}
               </span>
             </div>
-          )}
+          ) : legacyListPrice > 0 ? (
+            <div className="text-right bg-slate-100 border border-slate-200 px-3 py-1.5 rounded-lg shrink-0">
+              <span className="text-[10px] text-slate-600 block font-medium">السعر الاسترشادي السابق</span>
+              <span className="font-bold text-sm text-slate-800 font-mono">
+                {formatCurrency(legacyListPrice)}
+              </span>
+            </div>
+          ) : null}
         </div>
 
         {/* Loading State */}
