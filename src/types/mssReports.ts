@@ -150,3 +150,49 @@ export interface WholesaleExportRow {
   price?: number;
   [key: string]: any;
 }
+
+export type ModelReportColumnKey =
+  | 'quantity'
+  | 'model'
+  | 'available'
+  | 'sold'
+  | 'price'
+  | 'total'
+  | 'notes';
+
+export interface ModelReportColumnDef {
+  key: ModelReportColumnKey;
+  header: string;
+  widthPercent: number;
+  align: 'center' | 'right' | 'left';
+}
+
+export interface ModelReportRow {
+  model_id: string;
+  brand: string;
+  model_name: string;
+  display_name: string;
+  total_quantity: number;
+  available_quantity: number;
+  sold_quantity: number;
+  selling_price: number;
+  total_revenue: number;
+}
+
+export interface ModelReportData {
+  branch: string;
+  generated_at: string;
+  rows: ModelReportRow[];
+  totals: {
+    total_quantity: number;
+    available_quantity: number;
+    sold_quantity: number;
+    total_revenue: number;
+  };
+}
+
+export interface ModelReportOptions {
+  branch: string;
+  showQuantity: boolean;
+  showPrice: boolean;
+}

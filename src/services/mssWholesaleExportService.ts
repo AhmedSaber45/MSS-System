@@ -1077,6 +1077,54 @@ export const mssWholesaleExportService = {
     // 4. Apply professional styling: colored headers, alternating zebra rows, borders, alignments, and number formats
     applyStyledExcelFormatting(ws, columns, dataRows);
 
+    // 5. Append Quantity-only summary row when Quantity column is visible
+    const qtyColIdx = columns.findIndex(c => c.key === 'quantity');
+    if (qtyColIdx >= 0 && dataRows.length > 0) {
+      const summaryRowIdx = dataRows.length + 1;
+      const colLetter = XLSX.utils.encode_col(qtyColIdx);
+      const summaryBorder = {
+        top: { style: 'medium', color: { rgb: '334155' } },
+        bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
+        left: { style: 'thin', color: { rgb: 'CBD5E1' } },
+        right: { style: 'thin', color: { rgb: 'CBD5E1' } },
+      };
+
+      for (let c = 0; c < columns.length; c++) {
+        const cellRef = XLSX.utils.encode_cell({ r: summaryRowIdx, c });
+        if (c === qtyColIdx) {
+          ws[cellRef] = {
+            t: 'n',
+            f: `SUM(${colLetter}2:${colLetter}${dataRows.length + 1})`,
+            v: calcUnits,
+            s: {
+              fill: { patternType: 'solid', fgColor: { rgb: 'E2E8F0' } },
+              font: { name: 'Segoe UI', sz: 10, bold: true, color: { rgb: '0F172A' } },
+              alignment: { horizontal: 'center', vertical: 'center' },
+              numFmt: '#,##0',
+              border: summaryBorder,
+            },
+          };
+        } else {
+          ws[cellRef] = {
+            t: 's',
+            v: '',
+            s: {
+              fill: { patternType: 'solid', fgColor: { rgb: 'E2E8F0' } },
+              border: summaryBorder,
+            },
+          };
+        }
+      }
+
+      ws['!ref'] = XLSX.utils.encode_range({
+        s: { r: 0, c: 0 },
+        e: { r: summaryRowIdx, c: columns.length - 1 },
+      });
+      if (Array.isArray(ws['!rows'])) {
+        ws['!rows'].push({ hpt: 24 });
+      }
+    }
+
     const wb = XLSX.utils.book_new();
     if (!wb.Workbook) wb.Workbook = {} as any;
     if (!wb.Workbook.Views) wb.Workbook.Views = [];

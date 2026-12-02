@@ -23,9 +23,11 @@ import {
   List,
   RefreshCw,
   CircuitBoard,
+  Printer,
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils';
 import { resolveModelCostPrice } from '@/lib/mssPricing';
+import { useNavigation } from '@/context/NavigationContext';
 import { useNotification } from '@/context/NotificationContext';
 import { usePageRefresh } from '@/context/PageRefreshContext';
 import { mssCatalogService } from '@/services/mssCatalogService.ts';
@@ -46,6 +48,7 @@ const CATEGORIES: { id: string; label: string }[] = [
 
 export const CatalogView: React.FC = () => {
   const { locations } = useMSSLocations();
+  const { setRoute } = useNavigation();
   const { showNotification } = useNotification();
   const { isRefreshing, triggerRefresh } = usePageRefresh();
 
@@ -171,7 +174,16 @@ export const CatalogView: React.FC = () => {
         title=" موديلات الأجهزة"
         subtitle=""
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="md"
+              onClick={() => setRoute('device-reports', { tab: 'model-reports', navAt: Date.now() })}
+              leftIcon={<Printer className="w-4.5 h-4.5 text-slate-700" />}
+              className="border-slate-300 font-bold text-slate-800 hover:bg-slate-50"
+            >
+              طباعة تقرير اعداد الموديلات
+            </Button>
             <Button
               variant="outline"
               size="md"

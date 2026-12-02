@@ -37,15 +37,19 @@ import {
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { mssInventoryService } from '@/services/mssInventoryService.ts';
 import { mssCatalogService } from '@/services/mssCatalogService.ts';
+import { mssCommerceService } from '@/services/mssCommerceService.ts';
 import { mssReportsService } from '@/services/mssReportsService.ts';
 import { useMSSLocations } from '@/hooks/useMSSLocations';
 import { mssWholesaleExportService, formatArabicExportFilename, matchesCategory } from '@/services/mssWholesaleExportService.ts';
 import { unifiedDashboardService } from '@/services/unifiedDashboardService.ts';
 import { documentPrintService } from '@/lib/documentPrintService';
+import { useNavigation } from '@/context/NavigationContext';
 import { usePageRefresh } from '@/context/PageRefreshContext';
 import { useNotification } from '@/context/NotificationContext';
 import { MSSPromotionalGenerator } from '@/components/placeholders/mss/MSSPromotionalGenerator.tsx';
+import { MSSModelReportsSection } from '@/components/placeholders/mss/MSSModelReportsSection.tsx';
 import type { MSSDevice, MSSModel } from '@/types/mssInventory.ts';
+import type { MSSInvoice } from '@/types/mssCommerce.ts';
 import type {
   ModelStockQuantitySummary,
   SoldLaptopsReport,
@@ -55,15 +59,57 @@ import type {
 import type { ReportPeriod } from '@/types/unifiedDashboard.ts';
 
 export const MSSDeviceReportsView: React.FC = () => {
-  const { locations } = useMSSLocations();
+  const { locations, stores } = useMSSLocations();
+  const { routeParams, clearRouteParams } = useNavigation();
   const { showNotification } = useNotification();
   const { isRefreshing, triggerRefresh } = usePageRefresh();
 
-  // Active sub-tab
-  const [activeTab, setActiveTab] = useState<'wholesale' | 'promotional-image' | 'model-summary' | 'sold-report'>('wholesale');
+  type DeviceReportTab =
+    | 'wholesale'
+    | 'promotional-image'
+    | 'model-reports'
+    | 'model-summary'
+    | 'sold-report';
+
+  // Active sub-tab (supports direct route parameter selection from Inventory/Devices)
+  const [activeTab, setActiveTab] = useState<DeviceReportTab>(() => {
+    const requestedTab = routeParams?.tab;
+    if (
+      requestedTab === 'wholesale' ||
+      requestedTab === 'promotional-image' ||
+      requestedTab === 'model-reports' ||
+      requestedTab === 'model-summary' ||
+      requestedTab === 'sold-report'
+    ) {
+      return requestedTab;
+    }
+    return 'wholesale';
+  });
+
+  useEffect(() => {
+    const requestedTab = routeParams?.tab;
+    if (
+      requestedTab === 'wholesale' ||
+      requestedTab === 'promotional-image' ||
+      requestedTab === 'model-reports' ||
+      requestedTab === 'model-summary' ||
+      requestedTab === 'sold-report'
+    ) {
+      setActiveTab(requestedTab);
+    }
+  }, [routeParams?.tab, routeParams?.navAt]);
+
+  const handleSelectTab = (tab: DeviceReportTab) => {
+    setActiveTab(tab);
+    if (routeParams?.tab) {
+      clearRouteParams();
+    }
+  };
 
   // Raw devices and models for promotional generation and advanced filters
   const [allDevices, setAllDevices] = useState<MSSDevice[]>([]);
+  const [allInventoryDevices, setAllInventoryDevices] = useState<MSSDevice[]>([]);
+  const [allInvoices, setAllInvoices] = useState<MSSInvoice[]>([]);
   const [allModels, setAllModels] = useState<MSSModel[]>([]);
 
   // Loading states
@@ -308,9 +354,11 @@ export const MSSDeviceReportsView: React.FC = () => {
       );
       setSoldDateLabel(dateFilter.label);
 
-      // 0. Load raw devices, models, model summary, and sold report in parallel
-      const [devices, models, crossSummaries, soldData] = await Promise.all([
+      // 0. Load raw devices, full inventory devices, invoices, models, model summary, and sold report in parallel
+      const [devices, fullDevices, invoicesList, models, crossSummaries, soldData] = await Promise.all([
         mssInventoryService.getDevices({ status: 'AVAILABLE' }),
+        mssInventoryService.getDevices(),
+        mssCommerceService.getInvoices().catch(() => [] as MSSInvoice[]),
         mssCatalogService.getModels(),
         mssInventoryService.getModelStockQuantitySummary(),
         mssReportsService.getSoldLaptopsByModelReport({
@@ -321,6 +369,8 @@ export const MSSDeviceReportsView: React.FC = () => {
       ]);
 
       setAllDevices(devices || []);
+      setAllInventoryDevices(fullDevices || []);
+      setAllInvoices(invoicesList || []);
       setAllModels(models || []);
       setModelSummaries(crossSummaries || []);
       setSoldReport(soldData || null);
@@ -587,7 +637,7 @@ export const MSSDeviceReportsView: React.FC = () => {
       <div className="flex border-b border-slate-300 bg-white p-1 rounded-xl shadow-2xs gap-1.5 flex-wrap">
         <button
           type="button"
-          onClick={() => setActiveTab('wholesale')}
+          onClick={() => handleSelectTab('wholesale')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-bold transition-all cursor-pointer ${
             activeTab === 'wholesale'
               ? 'bg-slate-900 text-white shadow-xs'
@@ -601,7 +651,7 @@ export const MSSDeviceReportsView: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setActiveTab('promotional-image')}
+          onClick={() => handleSelectTab('promotional-image')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-bold transition-all cursor-pointer ${
             activeTab === 'promotional-image'
               ? 'bg-slate-900 text-white shadow-xs'
@@ -614,7 +664,20 @@ export const MSSDeviceReportsView: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setActiveTab('model-summary')}
+          onClick={() => handleSelectTab('model-reports')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-bold transition-all cursor-pointer ${
+            activeTab === 'model-reports'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <Printer className="w-4.5 h-4.5 text-slate-400" />
+          <span>تقارير موديلات الاجهزة</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSelectTab('model-summary')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-bold transition-all cursor-pointer ${
             activeTab === 'model-summary'
               ? 'bg-slate-900 text-white shadow-xs'
@@ -628,7 +691,7 @@ export const MSSDeviceReportsView: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setActiveTab('sold-report')}
+          onClick={() => handleSelectTab('sold-report')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-bold transition-all cursor-pointer ${
             activeTab === 'sold-report'
               ? 'bg-slate-900 text-white shadow-xs'
@@ -1436,6 +1499,20 @@ export const MSSDeviceReportsView: React.FC = () => {
           ===================================================================== */}
       {activeTab === 'promotional-image' && (
         <MSSPromotionalGenerator devices={allDevices} models={allModels} />
+      )}
+
+      {/* =====================================================================
+          TAB: MODEL REPORTS (تقارير موديلات الاجهزة)
+          ===================================================================== */}
+      {activeTab === 'model-reports' && (
+        <MSSModelReportsSection
+          models={allModels}
+          devices={allInventoryDevices}
+          invoices={allInvoices}
+          locations={locations}
+          stores={stores}
+          isLoading={isLoading}
+        />
       )}
 
       {/* =====================================================================

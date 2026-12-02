@@ -9,9 +9,24 @@ export type ExportType =
   | 'mss_excel'
   | 'mss_images'
   | 'accessories_excel'
-  | 'custom_images';
+  | 'custom_images'
+  | 'mss_model_count_reports';
 
 export const ROOT_EXPORT_FOLDER = 'MSS System Files';
+export const ACCESSORIES_ROOT_EXPORT_FOLDER = 'Accessories System Files';
+
+const ACCESSORIES_EXPORT_TYPES: ReadonlySet<ExportType> = new Set([
+  'accessories_invoices',
+  'accessories_reports',
+  'accessories_excel',
+]);
+
+export function getParentExportFolder(exportType?: ExportType): string {
+  if (exportType && ACCESSORIES_EXPORT_TYPES.has(exportType)) {
+    return ACCESSORIES_ROOT_EXPORT_FOLDER;
+  }
+  return ROOT_EXPORT_FOLDER;
+}
 
 export const EXPORT_FOLDERS = {
   ROOT: ROOT_EXPORT_FOLDER,
@@ -23,6 +38,7 @@ export const EXPORT_FOLDERS = {
   MSS_IMAGES: 'MSS Images',
   ACCESSORIES_EXCEL: 'Accessories Exel sheets',
   CUSTOM_IMAGES: 'Custom images',
+  MSS_MODEL_COUNT_REPORTS: 'تقرير اعداد الموديلات',
 } as const;
 
 export const EXPORT_SUBFOLDERS: Record<ExportType, string> = {
@@ -34,6 +50,7 @@ export const EXPORT_SUBFOLDERS: Record<ExportType, string> = {
   mss_images: EXPORT_FOLDERS.MSS_IMAGES,
   accessories_excel: EXPORT_FOLDERS.ACCESSORIES_EXCEL,
   custom_images: EXPORT_FOLDERS.CUSTOM_IMAGES,
+  mss_model_count_reports: EXPORT_FOLDERS.MSS_MODEL_COUNT_REPORTS,
 };
 
 export const EXPORT_SUBFOLDER_ALIASES: Record<string, string[]> = {
@@ -558,31 +575,35 @@ export const exportStorageService = {
   },
 
   /**
-   * Returns the expected root folder path: `<storageLocation>/MSS System Files`
-   * Avoids duplicating 'MSS System Files' segment if user already pointed directly to it.
+   * Returns the root export folder path (`<storageLocation>/MSS System Files` or `<storageLocation>/Accessories System Files`).
+   * Avoids duplicating the root folder segment if user already pointed directly to it.
    */
-  getRootFolderPath(): string | null {
+  getRootFolderPath(exportType?: ExportType): string | null {
     const loc = this.getStorageLocation();
     if (!loc) return null;
     const trimmed = loc.trim().replace(/[\\/]+$/, '');
     const sep = trimmed.includes('/') && !trimmed.includes('\\') ? '/' : '\\';
+    const parentFolder = getParentExportFolder(exportType);
 
-    // Check if user path already ends with ROOT_EXPORT_FOLDER
+    // Check if user path already ends with parentFolder
     const lastPart = trimmed.split(/[\\/]/).pop();
-    if (lastPart === ROOT_EXPORT_FOLDER) {
+    if (lastPart === parentFolder) {
       return trimmed;
     }
 
     // Handle Windows drive roots like C: or C:\
     if (/^[a-zA-Z]:$/.test(trimmed)) {
-      return `${trimmed}\\${ROOT_EXPORT_FOLDER}`;
+      return `${trimmed}\\${parentFolder}`;
     }
 
-    return `${trimmed}${sep}${ROOT_EXPORT_FOLDER}`;
+    return `${trimmed}${sep}${parentFolder}`;
   },
 
   /**
-   * Returns the expected subfolder path for an export type: `<storageLocation>/MSS System Files/<subfolder>`
+   * Returns the expected subfolder path for an export type:
+   * - `custom_images`: `<storageLocation>/Custom images`
+   * - Accessories types: `<storageLocation>/Accessories System Files/<subfolder>`
+   * - MSS types: `<storageLocation>/MSS System Files/<subfolder>`
    */
   getExpectedFolderPath(exportType: ExportType): string | null {
     const loc = this.getStorageLocation();
@@ -594,7 +615,7 @@ export const exportStorageService = {
       return `${trimmed}${sep}${EXPORT_FOLDERS.CUSTOM_IMAGES}`;
     }
 
-    const root = this.getRootFolderPath();
+    const root = this.getRootFolderPath(exportType);
     if (!root) return null;
     const subfolder = EXPORT_SUBFOLDERS[exportType] || 'تقارير عامة';
     return `${root}${sep}${subfolder}`;
@@ -645,7 +666,7 @@ export const exportStorageService = {
       return { rootPath: trimmed, subfolderPath };
     }
 
-    const rootPath = this.getRootFolderPath();
+    const rootPath = this.getRootFolderPath(exportType);
     if (!rootPath) {
       throw new Error('لم يتم تحديد مجلد حفظ وتصدير الملفات.');
     }
@@ -692,9 +713,10 @@ export const exportStorageService = {
     // HTML5 File System Access API
     if (typeof window !== 'undefined' && (window as any).__mss_export_dir_handle) {
       try {
-        const rootHandle = await (window as any).__mss_export_dir_handle.getDirectoryHandle(ROOT_EXPORT_FOLDER, {
-          create: true,
-        });
+        const rootHandle = await (window as any).__mss_export_dir_handle.getDirectoryHandle(
+          getParentExportFolder(exportType),
+          { create: true }
+        );
         await rootHandle.getDirectoryHandle(canonicalSubfolder, { create: true });
       } catch (err) {
         console.warn('HTML5 directory handle creation warning:', err);
@@ -872,9 +894,10 @@ export const exportStorageService = {
         if (exportType === 'custom_images') {
           subHandle = await (window as any).__mss_export_dir_handle.getDirectoryHandle(EXPORT_FOLDERS.CUSTOM_IMAGES, { create: true });
         } else {
-          const rootHandle = await (window as any).__mss_export_dir_handle.getDirectoryHandle(ROOT_EXPORT_FOLDER, {
-            create: true,
-          });
+          const rootHandle = await (window as any).__mss_export_dir_handle.getDirectoryHandle(
+            getParentExportFolder(exportType),
+            { create: true }
+          );
           subHandle = await rootHandle.getDirectoryHandle(EXPORT_SUBFOLDERS[exportType], { create: true });
         }
         const fileHandle = await subHandle.getFileHandle(uniqueFilename, { create: true });

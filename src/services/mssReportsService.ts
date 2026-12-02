@@ -4,6 +4,7 @@ import { mssCatalogService } from './mssCatalogService.ts';
 import { mssOperationalService } from './mssOperationalService.ts';
 import { mssExpensesService } from './mssExpensesService.ts';
 import { aggregateInventoryValuationByLocation } from './mssInventoryAggregation.ts';
+import { buildModelReportData } from './mssModelReportService.ts';
 import { validateDateRange } from '../lib/dateValidation.ts';
 import {
   roundMoney,
@@ -22,6 +23,7 @@ import type {
   DailyMSSSummary,
   SoldLaptopsByModelWarehouseItem,
   SoldLaptopsReport,
+  ModelReportData,
 } from '../types/mssReports.ts';
 
 export const mssReportsService = {
@@ -508,5 +510,29 @@ export const mssReportsService = {
       total_revenue: totalRevenue,
       warehouse_totals: warehouseTotals,
     };
+  },
+
+  /**
+   * Read-only Model Counts & Revenue Report (تقارير موديلات الاجهزة)
+   * Consolidates physical units (serialized + non-serialized), available stock,
+   * actual invoice sales, model selling price, and actual sales revenue.
+   */
+  async getModelStockReport(branch: string = 'ALL'): Promise<ModelReportData> {
+    const [models, devices, invoices, stores] = await Promise.all([
+      mssCatalogService.getModels(),
+      mssInventoryService.getDevices(),
+      mssCommerceService.getInvoices(),
+      mssOperationalService
+        .getActiveStores()
+        .catch(() => mssOperationalService.getActiveStoresSync()),
+    ]);
+
+    return buildModelReportData({
+      models,
+      devices,
+      invoices,
+      stores,
+      branch,
+    });
   },
 };

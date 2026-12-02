@@ -11,6 +11,7 @@ import { Modal } from '@/components/common/Modal';
 import { Alert } from '@/components/common/Alert';
 import { Spinner } from '@/components/common/Spinner';
 import { useNotification } from '@/context/NotificationContext';
+import { useNavigation } from '@/context/NavigationContext';
 import { usePageRefresh } from '@/context/PageRefreshContext';
 import { mssInventoryService } from '@/services/mssInventoryService';
 import { mssCatalogService } from '@/services/mssCatalogService';
@@ -73,10 +74,12 @@ import {
   SlidersHorizontal,
   X,
   Info,
+  Printer,
 } from 'lucide-react';
 
 export const MSSInventoryView: React.FC = () => {
   const { user } = useAuth();
+  const { setRoute } = useNavigation();
   const { showNotification } = useNotification();
   const { isRefreshing, triggerRefresh } = usePageRefresh();
 
@@ -1227,8 +1230,9 @@ export const MSSInventoryView: React.FC = () => {
       <PageHeader
         title="المخزون   "
         subtitle=""
+        className="md:flex-col md:items-start md:justify-start"
         actions={
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             {selectedDeviceIds.length > 0 && (
               <Button
                 variant="primary"
@@ -1269,6 +1273,16 @@ export const MSSInventoryView: React.FC = () => {
               className="border-slate-300 font-semibold text-slate-700 hover:bg-slate-50"
             >
               سجل تصحيحات الكميات
+            </Button>
+
+            <Button
+              variant="outline"
+              size="md"
+              onClick={() => setRoute('device-reports', { tab: 'model-reports', navAt: Date.now() })}
+              leftIcon={<Printer className="w-4.5 h-4.5 text-slate-700" />}
+              className="border-slate-300 font-bold text-slate-800 hover:bg-slate-50"
+            >
+              طباعة تقرير اعداد الموديلات
             </Button>
 
             <Button
