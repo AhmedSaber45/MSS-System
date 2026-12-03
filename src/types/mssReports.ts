@@ -157,8 +157,24 @@ export type ModelReportColumnKey =
   | 'available'
   | 'sold'
   | 'price'
+  | 'cost_price'
   | 'total'
   | 'notes';
+
+export type ModelReportConfigurableColumnKey =
+  | 'quantity'
+  | 'available'
+  | 'sold'
+  | 'price'
+  | 'cost_price'
+  | 'total';
+
+export type ModelReportColumnDataMode = 'data' | 'blank';
+
+export interface ModelReportColumnConfig {
+  visible: boolean;
+  dataMode: ModelReportColumnDataMode;
+}
 
 export interface ModelReportColumnDef {
   key: ModelReportColumnKey;
@@ -176,6 +192,7 @@ export interface ModelReportRow {
   available_quantity: number;
   sold_quantity: number;
   selling_price: number;
+  cost_price: number | null;
   total_revenue: number;
 }
 
@@ -193,6 +210,5 @@ export interface ModelReportData {
 
 export interface ModelReportOptions {
   branch: string;
-  showQuantity: boolean;
-  showPrice: boolean;
+  columns: Record<ModelReportConfigurableColumnKey, ModelReportColumnConfig>;
 }

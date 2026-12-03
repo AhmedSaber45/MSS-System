@@ -10,11 +10,20 @@ import {
   type StoreReference,
 } from './mssInventoryAggregation.ts';
 import { formatArabicExportFilename, formatBrandAndModel } from './mssWholesaleExportService.ts';
+import {
+  computeDistinguishingSpecLabels,
+  extractDistinguishingFeatures,
+  extractModelSpecs,
+  normalizeBaseModelKey,
+  type ExtractedModelSpecs,
+} from './mssModelSpecDifferentiation.ts';
 import type { MSSCatalogModel } from '../types/mssCatalog.ts';
 import type { MSSDevice } from '../types/mssInventory.ts';
 import type { MSSInvoice } from '../types/mssCommerce.ts';
 import type {
+  ModelReportColumnConfig,
   ModelReportColumnDef,
+  ModelReportConfigurableColumnKey,
   ModelReportData,
   ModelReportOptions,
   ModelReportRow,
@@ -29,115 +38,234 @@ export const MODEL_REPORT_BASE_ROW_HEIGHT = 30;
 export const MODEL_REPORT_SUMMARY_ROW_HEIGHT = 34;
 export const MODEL_REPORT_MAX_BODY_HEIGHT = 696; // 794 - 48 padding - 38 header - 12 safety
 
+export type ModelReportColumnSettingsMap = Record<
+  ModelReportConfigurableColumnKey,
+  ModelReportColumnConfig
+>;
+
+export const MODEL_REPORT_PREFERENCES_STORAGE_KEY =
+  'as-system:mss:model-reports:preferences:v1';
+
+export interface ModelReportStoredPreferences {
+  version: 1;
+  columns: ModelReportColumnSettingsMap;
+}
+
+export function getDefaultColumnSettings(): ModelReportColumnSettingsMap {
+  return {
+    quantity: { visible: true, dataMode: 'blank' },
+    available: { visible: true, dataMode: 'blank' },
+    sold: { visible: true, dataMode: 'blank' },
+    price: { visible: true, dataMode: 'blank' },
+    cost_price: { visible: true, dataMode: 'blank' },
+    total: { visible: true, dataMode: 'blank' },
+  };
+}
+
 /**
- * Resolves the active ordered columns and redistributes widths cleanly
- * when Quantity or Price columns are hidden, keeping Notes generous for handwriting.
+ * Safely loads persisted column preferences from localStorage.
+ * Falls back to defaults on missing, corrupted, or incompatible data,
+ * while preserving valid fields when new columns are introduced.
  */
-export function getModelReportColumns(options: {
-  showQuantity: boolean;
-  showPrice: boolean;
-}): ModelReportColumnDef[] {
-  const showQuantity = options.showQuantity !== false;
-  const showPrice = options.showPrice !== false;
+export function loadModelReportPreferences(
+  storage?: Pick<Storage, 'getItem'> | null
+): ModelReportColumnSettingsMap {
+  const defaults = getDefaultColumnSettings();
+  const targetStorage =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage
+        : null;
 
-  let widths: Record<ModelReportColumnDef['key'], number>;
+  if (!targetStorage) return defaults;
 
-  if (showQuantity && showPrice) {
-    widths = {
-      quantity: 6,
-      model: 26,
-      available: 6,
-      sold: 7,
-      price: 10,
-      total: 13,
-      notes: 32,
+  try {
+    const raw = targetStorage.getItem(MODEL_REPORT_PREFERENCES_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.columns || typeof parsed.columns !== 'object') {
+      return defaults;
+    }
+
+    const keys: ModelReportConfigurableColumnKey[] = [
+      'quantity',
+      'available',
+      'sold',
+      'price',
+      'cost_price',
+      'total',
+    ];
+    const result = { ...defaults };
+    for (const key of keys) {
+      const item = parsed.columns[key];
+      if (item && typeof item === 'object') {
+        result[key] = {
+          visible: typeof item.visible === 'boolean' ? item.visible : defaults[key].visible,
+          dataMode:
+            item.dataMode === 'data' || item.dataMode === 'blank'
+              ? item.dataMode
+              : defaults[key].dataMode,
+        };
+      }
+    }
+    return result;
+  } catch {
+    return defaults;
+  }
+}
+
+/**
+ * Persists column preferences to localStorage immediately.
+ */
+export function saveModelReportPreferences(
+  columns: ModelReportColumnSettingsMap,
+  storage?: Pick<Storage, 'setItem'> | null
+): void {
+  const targetStorage =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage
+        : null;
+
+  if (!targetStorage) return;
+
+  try {
+    const payload: ModelReportStoredPreferences = {
+      version: 1,
+      columns,
     };
-  } else if (!showQuantity && showPrice) {
-    widths = {
-      quantity: 0,
-      model: 28,
-      available: 7,
-      sold: 8,
-      price: 11,
-      total: 14,
-      notes: 32,
+    targetStorage.setItem(MODEL_REPORT_PREFERENCES_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+/**
+ * Resolves the active ordered columns and recalculates widths proportionally
+ * when any configurable column is hidden. Notes is slightly narrowed (26% base)
+ * to give Model and Cost Price comfortable room while preserving handwriting space.
+ */
+export function getModelReportColumns(
+  options:
+    | { columns: Partial<ModelReportColumnSettingsMap> }
+    | { showQuantity?: boolean; showPrice?: boolean }
+    | Partial<ModelReportColumnSettingsMap>
+): ModelReportColumnDef[] {
+  const defaults = getDefaultColumnSettings();
+  let settings: ModelReportColumnSettingsMap;
+
+  if ('columns' in options && options.columns) {
+    settings = {
+      quantity: options.columns.quantity ?? defaults.quantity,
+      available: options.columns.available ?? defaults.available,
+      sold: options.columns.sold ?? defaults.sold,
+      price: options.columns.price ?? defaults.price,
+      cost_price: options.columns.cost_price ?? defaults.cost_price,
+      total: options.columns.total ?? defaults.total,
     };
-  } else if (showQuantity && !showPrice) {
-    widths = {
-      quantity: 7,
-      model: 28,
-      available: 7,
-      sold: 8,
-      price: 0,
-      total: 15,
-      notes: 35,
+  } else if ('showQuantity' in options || 'showPrice' in options) {
+    const legacy = options as { showQuantity?: boolean; showPrice?: boolean };
+    settings = {
+      ...defaults,
+      quantity: { visible: legacy.showQuantity !== false, dataMode: 'data' },
+      price: { visible: legacy.showPrice !== false, dataMode: 'data' },
     };
   } else {
-    widths = {
-      quantity: 0,
-      model: 30,
-      available: 8,
-      sold: 9,
-      price: 0,
-      total: 16,
-      notes: 37,
+    const partial = options as Partial<ModelReportColumnSettingsMap>;
+    settings = {
+      quantity: partial.quantity ?? defaults.quantity,
+      available: partial.available ?? defaults.available,
+      sold: partial.sold ?? defaults.sold,
+      price: partial.price ?? defaults.price,
+      cost_price: partial.cost_price ?? defaults.cost_price,
+      total: partial.total ?? defaults.total,
     };
   }
 
-  const cols: ModelReportColumnDef[] = [];
-
-  if (showQuantity) {
-    cols.push({
+  const baseColumns: Array<{
+    key: ModelReportColumnDef['key'];
+    header: string;
+    baseWidth: number;
+    align: ModelReportColumnDef['align'];
+    visible: boolean;
+  }> = [
+    {
       key: 'quantity',
       header: 'الكمية',
-      widthPercent: widths.quantity,
+      baseWidth: 6,
       align: 'center',
-    });
-  }
-
-  cols.push({
-    key: 'model',
-    header: 'الموديل',
-    widthPercent: widths.model,
-    align: 'right',
-  });
-
-  cols.push({
-    key: 'available',
-    header: 'متاح',
-    widthPercent: widths.available,
-    align: 'center',
-  });
-
-  cols.push({
-    key: 'sold',
-    header: 'تم البيع',
-    widthPercent: widths.sold,
-    align: 'center',
-  });
-
-  if (showPrice) {
-    cols.push({
+      visible: settings.quantity.visible,
+    },
+    {
+      key: 'model',
+      header: 'الموديل',
+      baseWidth: 27,
+      align: 'right',
+      visible: true,
+    },
+    {
+      key: 'available',
+      header: 'متاح',
+      baseWidth: 6,
+      align: 'center',
+      visible: settings.available.visible,
+    },
+    {
+      key: 'sold',
+      header: 'تم البيع',
+      baseWidth: 6.5,
+      align: 'center',
+      visible: settings.sold.visible,
+    },
+    {
       key: 'price',
       header: 'السعر',
-      widthPercent: widths.price,
+      baseWidth: 8.5,
       align: 'center',
-    });
+      visible: settings.price.visible,
+    },
+    {
+      key: 'cost_price',
+      header: 'سعر التكلفة',
+      baseWidth: 9,
+      align: 'center',
+      visible: settings.cost_price.visible,
+    },
+    {
+      key: 'total',
+      header: 'الإجمالي',
+      baseWidth: 11,
+      align: 'center',
+      visible: settings.total.visible,
+    },
+    {
+      key: 'notes',
+      header: 'ملاحظات',
+      baseWidth: 26,
+      align: 'right',
+      visible: true,
+    },
+  ];
+
+  const active = baseColumns.filter(c => c.visible);
+  const totalBase = active.reduce((sum, c) => sum + c.baseWidth, 0);
+
+  const cols: ModelReportColumnDef[] = active.map(c => ({
+    key: c.key,
+    header: c.header,
+    widthPercent: Math.round(((c.baseWidth / totalBase) * 100) * 10) / 10,
+    align: c.align,
+  }));
+
+  // Ensure exact 100% sum by adjusting 'model' column
+  const sum = cols.reduce((s, c) => s + c.widthPercent, 0);
+  const diff = Math.round((100 - sum) * 10) / 10;
+  const modelCol = cols.find(c => c.key === 'model');
+  if (modelCol && diff !== 0) {
+    modelCol.widthPercent = Math.round((modelCol.widthPercent + diff) * 10) / 10;
   }
-
-  cols.push({
-    key: 'total',
-    header: 'الإجمالي',
-    widthPercent: widths.total,
-    align: 'center',
-  });
-
-  cols.push({
-    key: 'notes',
-    header: 'ملاحظات',
-    widthPercent: widths.notes,
-    align: 'right',
-  });
 
   return cols;
 }
@@ -216,39 +344,50 @@ export function buildModelReportData(params: {
   }
 
   interface ModelAccumulator {
+    variant_key: string;
     model_id: string;
     brand: string;
     model_name: string;
+    feature_notes: string;
     total_quantity: number;
     available_quantity: number;
     sold_quantity: number;
     total_revenue: number;
     max_available_list_price: number;
     max_any_list_price: number;
+    cost_weighted_sum: number;
+    cost_weight_qty: number;
   }
 
   const accMap = new Map<string, ModelAccumulator>();
+  const deviceVariantMap = new Map<string, string>();
 
   const ensureEntry = (
     modelId: string,
+    featureSignature: string = '',
     fallback?: { brand?: string | null; model_name?: string | null }
   ): ModelAccumulator => {
-    const existing = accMap.get(modelId);
+    const variantKey = featureSignature ? `${modelId}::${featureSignature}` : modelId;
+    const existing = accMap.get(variantKey);
     if (existing) return existing;
 
     const catalogModel = modelMap.get(modelId);
     const entry: ModelAccumulator = {
+      variant_key: variantKey,
       model_id: modelId,
       brand: (catalogModel?.brand || fallback?.brand || '').trim(),
       model_name: (catalogModel?.model_name || fallback?.model_name || 'موديل غير محدد').trim(),
+      feature_notes: featureSignature,
       total_quantity: 0,
       available_quantity: 0,
       sold_quantity: 0,
       total_revenue: 0,
       max_available_list_price: 0,
       max_any_list_price: 0,
+      cost_weighted_sum: 0,
+      cost_weight_qty: 0,
     };
-    accMap.set(modelId, entry);
+    accMap.set(variantKey, entry);
     return entry;
   };
 
@@ -260,14 +399,24 @@ export function buildModelReportData(params: {
       continue;
     }
 
-    const entry = ensureEntry(d.model_id, {
+    const deviceFeatures = extractDistinguishingFeatures(d.notes);
+    const featureSignature = deviceFeatures.join('|');
+    const entry = ensureEntry(d.model_id, featureSignature, {
       brand: d.brand || d.model?.brand,
       model_name: d.model_name || d.model?.model_name,
     });
+    if (d.id) {
+      deviceVariantMap.set(d.id, entry.variant_key);
+    }
 
     const qty = getEffectiveDeviceQuantity(d);
     const listPrice = Number(d.list_price);
     const safeListPrice = Number.isFinite(listPrice) && listPrice > 0 ? listPrice : 0;
+    const purchaseCost = Number(d.purchase_cost);
+    if (Number.isFinite(purchaseCost) && purchaseCost > 0 && qty > 0) {
+      entry.cost_weighted_sum += purchaseCost * qty;
+      entry.cost_weight_qty += qty;
+    }
 
     if (safeListPrice > entry.max_any_list_price) {
       entry.max_any_list_price = safeListPrice;
@@ -323,10 +472,20 @@ export function buildModelReportData(params: {
       const modelId = it.model_id || inv.model_id;
       if (!modelId) continue;
 
-      const entry = ensureEntry(modelId, {
-        brand: it.brand || inv.brand,
-        model_name: it.model_name || inv.model_name,
-      });
+      // Match to the device's variant if this invoice item references a known device_id
+      const refDeviceId =
+        it.device_id ||
+        (Array.isArray((it as any).allocated_unit_ids) ? (it as any).allocated_unit_ids[0] : undefined);
+      const matchedVariantKey = refDeviceId ? deviceVariantMap.get(refDeviceId) : undefined;
+      let entry: ModelAccumulator;
+      if (matchedVariantKey && accMap.has(matchedVariantKey)) {
+        entry = accMap.get(matchedVariantKey)!;
+      } else {
+        entry = ensureEntry(modelId, '', {
+          brand: it.brand || inv.brand,
+          model_name: it.model_name || inv.model_name,
+        });
+      }
 
       const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
       const revenue = roundMoney(Number(it.actual_sale_price) || 0);
@@ -337,13 +496,35 @@ export function buildModelReportData(params: {
     }
   }
 
-  // 3. Build final normalized rows
-  const rows: ModelReportRow[] = [];
-  for (const entry of accMap.values()) {
-    if (entry.total_quantity <= 0 && entry.available_quantity <= 0 && entry.sold_quantity <= 0) {
-      continue;
-    }
+  // 3. Build final normalized rows with intelligent spec differentiation
+  const activeEntries = Array.from(accMap.values()).filter(
+    entry => entry.total_quantity > 0 || entry.available_quantity > 0 || entry.sold_quantity > 0
+  );
 
+  // Group active variants by base model (brand + model_name) to detect only meaningful differences
+  const baseModelGroups = new Map<
+    string,
+    Array<{ variantKey: string; specs: ExtractedModelSpecs }>
+  >();
+  for (const entry of activeEntries) {
+    const baseKey = normalizeBaseModelKey(entry.brand, entry.model_name);
+    const catalogModel = modelMap.get(entry.model_id);
+    const specs = extractModelSpecs(catalogModel, entry.feature_notes);
+    const list = baseModelGroups.get(baseKey) || [];
+    list.push({ variantKey: entry.variant_key, specs });
+    baseModelGroups.set(baseKey, list);
+  }
+
+  const specSuffixMap = new Map<string, string>();
+  for (const group of baseModelGroups.values()) {
+    const labels = computeDistinguishingSpecLabels(group);
+    for (const [k, v] of labels.entries()) {
+      specSuffixMap.set(k, v);
+    }
+  }
+
+  const rows: ModelReportRow[] = [];
+  for (const entry of activeEntries) {
     const catalogModel = modelMap.get(entry.model_id);
     const modelDefaultSellingPrice = Number(catalogModel?.default_list_price);
     let sellingPrice = 0;
@@ -355,17 +536,31 @@ export function buildModelReportData(params: {
       sellingPrice = roundMoney(entry.max_any_list_price);
     }
 
-    const displayName = formatBrandAndModel(entry.brand, entry.model_name);
+    let costPrice: number | null = null;
+    if (entry.cost_weight_qty > 0) {
+      costPrice = roundMoney(entry.cost_weighted_sum / entry.cost_weight_qty);
+    } else {
+      const defaultCost = Number(catalogModel?.default_cost_price);
+      if (Number.isFinite(defaultCost) && defaultCost > 0) {
+        costPrice = roundMoney(defaultCost);
+      }
+    }
+
+    const baseDisplay = formatBrandAndModel(entry.brand, entry.model_name);
+    const cleanBase = baseDisplay === '---' ? entry.model_name || 'موديل غير محدد' : baseDisplay;
+    const specSuffix = specSuffixMap.get(entry.variant_key) || '';
+    const displayName = specSuffix ? `${cleanBase} (${specSuffix})` : cleanBase;
 
     rows.push({
       model_id: entry.model_id,
       brand: entry.brand,
       model_name: entry.model_name,
-      display_name: displayName === '---' ? entry.model_name || 'موديل غير محدد' : displayName,
+      display_name: displayName,
       total_quantity: entry.total_quantity,
       available_quantity: entry.available_quantity,
       sold_quantity: entry.sold_quantity,
       selling_price: sellingPrice,
+      cost_price: costPrice,
       total_revenue: roundMoney(entry.total_revenue),
     });
   }
@@ -488,8 +683,16 @@ export function formatModelReportFilename(
 
 export function formatCellDisplayValue(
   row: ModelReportRow,
-  key: ModelReportColumnDef['key']
+  key: ModelReportColumnDef['key'],
+  columnSettings?: Partial<ModelReportColumnSettingsMap>
 ): string {
+  if (key !== 'model' && key !== 'notes') {
+    const cfg = columnSettings?.[key as ModelReportConfigurableColumnKey];
+    if (cfg && cfg.dataMode === 'blank') {
+      return '';
+    }
+  }
+
   switch (key) {
     case 'quantity':
       return new Intl.NumberFormat('en-US').format(row.total_quantity);
@@ -501,6 +704,8 @@ export function formatCellDisplayValue(
       return new Intl.NumberFormat('en-US').format(row.sold_quantity);
     case 'price':
       return formatCurrency(row.selling_price);
+    case 'cost_price':
+      return row.cost_price != null && row.cost_price > 0 ? formatCurrency(row.cost_price) : '';
     case 'total':
       return formatCurrency(row.total_revenue);
     case 'notes':
@@ -510,8 +715,16 @@ export function formatCellDisplayValue(
 
 export function formatSummaryCellValue(
   totals: ModelReportData['totals'],
-  key: ModelReportColumnDef['key']
+  key: ModelReportColumnDef['key'],
+  columnSettings?: Partial<ModelReportColumnSettingsMap>
 ): string {
+  if (key !== 'model' && key !== 'notes') {
+    const cfg = columnSettings?.[key as ModelReportConfigurableColumnKey];
+    if (cfg && cfg.dataMode === 'blank') {
+      return '';
+    }
+  }
+
   switch (key) {
     case 'quantity':
       return new Intl.NumberFormat('en-US').format(totals.total_quantity);
@@ -522,6 +735,8 @@ export function formatSummaryCellValue(
     case 'sold':
       return new Intl.NumberFormat('en-US').format(totals.sold_quantity);
     case 'price':
+      return '';
+    case 'cost_price':
       return '';
     case 'total':
       return formatCurrency(totals.total_revenue);
@@ -537,7 +752,8 @@ export function formatSummaryCellValue(
 export function renderModelReportPageToCanvas(
   pageRows: ModelReportRow[],
   columns: ModelReportColumnDef[],
-  canvasOverride?: any
+  canvasOverride?: any,
+  columnSettings?: Partial<ModelReportColumnSettingsMap>
 ): any {
   const width = MODEL_REPORT_PAGE_WIDTH;
   const height = MODEL_REPORT_PAGE_HEIGHT;
@@ -613,7 +829,7 @@ export function renderModelReportPageToCanvas(
       ctx.lineWidth = 1;
       ctx.strokeRect(colX, y, colW, rowH);
 
-      const text = formatCellDisplayValue(row, col.key);
+      const text = formatCellDisplayValue(row, col.key, columnSettings);
       if (col.key === 'notes') {
         // Draw subtle dotted writing guide across 92% of Notes cell width
         const guideMargin = colW * 0.04;
@@ -811,8 +1027,9 @@ export function buildModelReportPrintHtml(params: {
   pages: ModelReportRow[][];
   columns: ModelReportColumnDef[];
   totals?: ModelReportData['totals'];
+  columnSettings?: Partial<ModelReportColumnSettingsMap>;
 }): string {
-  const { pages, columns, totals } = params;
+  const { pages, columns, totals, columnSettings } = params;
 
   const colgroup = columns
     .map(c => `<col style="width: ${c.widthPercent}%;" />`)
@@ -838,7 +1055,7 @@ export function buildModelReportPrintHtml(params: {
           const bg = rowIdx % 2 === 0 ? '#ffffff' : '#f3f4f6';
           const cells = columns
             .map(col => {
-              const val = formatCellDisplayValue(row, col.key);
+              const val = formatCellDisplayValue(row, col.key, columnSettings);
               const textAlign = col.align === 'right' ? 'right' : col.align === 'left' ? 'left' : 'center';
               const fontWeight = col.key === 'model' || col.key === 'total' ? '600' : '500';
               const extraDir = col.key === 'model' ? 'dir="auto"' : '';
@@ -859,7 +1076,7 @@ export function buildModelReportPrintHtml(params: {
           ? `<tr style="background:#e5e7eb;page-break-inside:avoid;break-inside:avoid;">
               ${columns
                 .map(col => {
-                  const val = formatSummaryCellValue(totals, col.key);
+                  const val = formatSummaryCellValue(totals, col.key, columnSettings);
                   const textAlign =
                     col.align === 'right' ? 'right' : col.align === 'left' ? 'left' : 'center';
                   return `<td style="background:#e5e7eb;color:#000000;font-size:12.5px;font-weight:700;padding:6px 8px;border:1px solid #374151;border-top:2px solid #111827;text-align:${textAlign};vertical-align:middle;">${escapeHtml(val)}</td>`;
@@ -916,14 +1133,15 @@ export async function printModelReport(params: {
   columns: ModelReportColumnDef[];
   branch: string;
   totals?: ModelReportData['totals'];
+  columnSettings?: Partial<ModelReportColumnSettingsMap>;
 }): Promise<void> {
-  const { pages, columns, branch, totals } = params;
+  const { pages, columns, branch, totals, columnSettings } = params;
   if (!pages || pages.length === 0) {
     throw new Error('لا توجد بيانات للطباعة.');
   }
 
   const title = formatModelReportFilename(branch, 'pdf').replace(/\.pdf$/i, '');
-  const html = buildModelReportPrintHtml({ pages, columns, totals });
+  const html = buildModelReportPrintHtml({ pages, columns, totals, columnSettings });
 
   await documentPrintService.printHtml(html, {
     title,
@@ -936,7 +1154,6 @@ export async function printModelReport(params: {
 export function getModelReportDefaultOptions(): ModelReportOptions {
   return {
     branch: 'ALL',
-    showQuantity: true,
-    showPrice: true,
+    columns: getDefaultColumnSettings(),
   };
 }

@@ -17,12 +17,16 @@ import { useNotification } from '@/context/NotificationContext';
 import {
   buildModelReportData,
   getModelReportColumns,
+  getDefaultColumnSettings,
+  loadModelReportPreferences,
+  saveModelReportPreferences,
   paginateModelReportRows,
   formatCellDisplayValue,
   formatSummaryCellValue,
   exportModelReportAsImages,
   exportModelReportAsPdf,
   printModelReport,
+  type ModelReportColumnSettingsMap,
   MODEL_REPORT_PAGE_WIDTH,
   MODEL_REPORT_PAGE_HEIGHT,
   MODEL_REPORT_PAGE_PADDING_X,
@@ -33,7 +37,13 @@ import type { MSSCatalogModel } from '@/types/mssCatalog';
 import type { MSSDevice } from '@/types/mssInventory';
 import type { MSSInvoice } from '@/types/mssCommerce';
 import type { SystemStore } from '@/types/mssOperational';
-import type { ModelReportColumnDef, ModelReportData, ModelReportRow } from '@/types/mssReports';
+import type {
+  ModelReportColumnDef,
+  ModelReportColumnDataMode,
+  ModelReportConfigurableColumnKey,
+  ModelReportData,
+  ModelReportRow,
+} from '@/types/mssReports';
 
 export interface MSSModelReportsSectionProps {
   models: MSSCatalogModel[];
@@ -48,6 +58,7 @@ interface PrintablePageSheetProps {
   id?: string;
   rows: ModelReportRow[];
   columns: ModelReportColumnDef[];
+  columnSettings?: Partial<ModelReportColumnSettingsMap>;
   totals?: ModelReportData['totals'];
   showSummaryRow?: boolean;
   fixedDimensions?: boolean;
@@ -61,6 +72,7 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
   id,
   rows,
   columns,
+  columnSettings,
   totals,
   showSummaryRow = false,
   fixedDimensions = false,
@@ -130,7 +142,7 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
                 }}
               >
                 {columns.map(col => {
-                  const text = formatCellDisplayValue(row, col.key);
+                  const text = formatCellDisplayValue(row, col.key, columnSettings);
                   const textAlign =
                     col.align === 'right' ? 'right' : col.align === 'left' ? 'left' : 'center';
                   const fontWeight = col.key === 'model' || col.key === 'total' ? 600 : 500;
@@ -170,8 +182,16 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
                             height: '14px',
                           }}
                         />
-                      ) : (
+                      ) : fixedDimensions ? (
                         text
+                      ) : (
+                        <span
+                          className={`inline-block transition-all duration-200 ease-out motion-reduce:transition-none ${
+                            text ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-0.5'
+                          }`}
+                        >
+                          {text}
+                        </span>
                       )}
                     </td>
                   );
@@ -188,7 +208,7 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
               }}
             >
               {columns.map(col => {
-                const summaryVal = formatSummaryCellValue(totals, col.key);
+                const summaryVal = formatSummaryCellValue(totals, col.key, columnSettings);
                 const textAlign =
                   col.align === 'right' ? 'right' : col.align === 'left' ? 'left' : 'center';
                 return (
@@ -237,8 +257,34 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
 
   // Filter controls state
   const [selectedBranch, setSelectedBranch] = useState<string>('ALL');
-  const [showQuantity, setShowQuantity] = useState<boolean>(true);
-  const [showPrice, setShowPrice] = useState<boolean>(true);
+  const [columnSettings, setColumnSettings] = useState<ModelReportColumnSettingsMap>(() =>
+    loadModelReportPreferences()
+  );
+
+  const toggleColumnVisibility = (key: ModelReportConfigurableColumnKey) => {
+    setColumnSettings(prev => {
+      const next = {
+        ...prev,
+        [key]: { ...prev[key], visible: !prev[key].visible },
+      };
+      saveModelReportPreferences(next);
+      return next;
+    });
+  };
+
+  const setColumnDataMode = (
+    key: ModelReportConfigurableColumnKey,
+    dataMode: ModelReportColumnDataMode
+  ) => {
+    setColumnSettings(prev => {
+      const next = {
+        ...prev,
+        [key]: { ...prev[key], dataMode },
+      };
+      saveModelReportPreferences(next);
+      return next;
+    });
+  };
 
   // Preview modal & export states
   const [isPreviewModalOpen, setIsPreviewModalOpen] = useState<boolean>(false);
@@ -263,8 +309,8 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
   }, [models, devices, invoices, stores, selectedBranch]);
 
   const activeColumns = useMemo(() => {
-    return getModelReportColumns({ showQuantity, showPrice });
-  }, [showQuantity, showPrice]);
+    return getModelReportColumns({ columns: columnSettings });
+  }, [columnSettings]);
 
   // Measure actual rendered row heights in an offscreen table with identical A4 width & styles
   const measureBodyRef = useRef<HTMLTableSectionElement | null>(null);
@@ -370,6 +416,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
         columns: activeColumns,
         branch: selectedBranch,
         totals: reportData.totals,
+        columnSettings,
       });
     } catch (err: any) {
       showNotification({
@@ -478,37 +525,53 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
               </select>
             </div>
 
-            {/* Quantity Column Visibility */}
-            <label className="flex items-center gap-3 p-3 bg-white rounded-lg border border-slate-200 hover:border-slate-300 cursor-pointer transition-colors">
-              <input
-                type="checkbox"
-                checked={showQuantity}
-                onChange={e => setShowQuantity(e.target.checked)}
-                className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-slate-500 cursor-pointer"
-              />
-              <div>
-                <span className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                  <Hash className="w-4 h-4 text-slate-700" />
-                  <span>إظهار عمود الكمية</span>
-                </span>
+            {/* Compact Independent Column Visibility & Data Controls */}
+            <div className="md:col-span-2 bg-white rounded-lg border border-slate-200 p-3">
+              <div className="text-xs font-bold text-slate-700 mb-2">
+                إعدادات الأعمدة (الإظهار ومحتوى الخانات)
               </div>
-            </label>
-
-            {/* Price Column Visibility */}
-            <label className="flex items-center gap-3 p-3 bg-white rounded-lg border border-slate-200 hover:border-slate-300 cursor-pointer transition-colors">
-              <input
-                type="checkbox"
-                checked={showPrice}
-                onChange={e => setShowPrice(e.target.checked)}
-                className="w-4 h-4 text-slate-900 rounded border-slate-300 focus:ring-slate-500 cursor-pointer"
-              />
-              <div>
-                <span className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                  <DollarSign className="w-4 h-4 text-slate-700" />
-                  <span>إظهار عمود السعر</span>
-                </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {(
+                  [
+                    { key: 'quantity', label: 'الكمية' },
+                    { key: 'available', label: 'متاح' },
+                    { key: 'sold', label: 'تم البيع' },
+                    { key: 'price', label: 'السعر' },
+                    { key: 'cost_price', label: 'سعر التكلفة' },
+                    { key: 'total', label: 'الإجمالي' },
+                  ] as const
+                ).map(col => {
+                  const cfg = columnSettings[col.key];
+                  return (
+                    <div
+                      key={col.key}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-slate-200 bg-slate-50/50"
+                    >
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={cfg.visible}
+                          onChange={() => toggleColumnVisibility(col.key)}
+                          className="w-3.5 h-3.5 text-slate-900 rounded border-slate-300 focus:ring-slate-500 cursor-pointer"
+                        />
+                        <span className="text-xs font-bold text-slate-900">{col.label}</span>
+                      </label>
+                      <select
+                        value={cfg.dataMode}
+                        disabled={!cfg.visible}
+                        onChange={e =>
+                          setColumnDataMode(col.key, e.target.value as ModelReportColumnDataMode)
+                        }
+                        className="text-[11px] font-semibold px-1.5 py-1 rounded border border-slate-300 bg-white text-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <option value="blank">فارغ</option>
+                        <option value="data">عرض البيانات</option>
+                      </select>
+                    </div>
+                  );
+                })}
               </div>
-            </label>
+            </div>
           </div>
 
           {exportProgress && (
@@ -559,6 +622,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                   <ModelReportPrintableSheet
                     rows={pageRows}
                     columns={activeColumns}
+                    columnSettings={columnSettings}
                     totals={reportData.totals}
                     showSummaryRow={pageIdx === pages.length - 1}
                   />
@@ -637,6 +701,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                   <ModelReportPrintableSheet
                     rows={pageRows}
                     columns={activeColumns}
+                    columnSettings={columnSettings}
                     totals={reportData.totals}
                     showSummaryRow={pageIdx === pages.length - 1}
                   />
@@ -695,7 +760,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                     {col.key === 'notes' ? (
                       <div style={{ width: '92%', margin: '0 auto', borderBottom: '1.5px dotted #4b5563', height: '14px' }} />
                     ) : (
-                      formatCellDisplayValue(row, col.key)
+                      formatCellDisplayValue(row, col.key, columnSettings)
                     )}
                   </td>
                 ))}

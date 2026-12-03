@@ -1,0 +1,231 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildModelReportData,
+  getModelReportColumns,
+  getDefaultColumnSettings,
+  loadModelReportPreferences,
+  saveModelReportPreferences,
+  MODEL_REPORT_PREFERENCES_STORAGE_KEY,
+  formatCellDisplayValue,
+  formatSummaryCellValue,
+  buildModelReportPrintHtml,
+} from '../src/services/mssModelReportService.ts';
+
+describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', () => {
+  it('1. Identical models with identical specs display only base model name', () => {
+    const data = buildModelReportData({
+      models: [
+        { id: 'm1', brand: 'HP', model_name: '840 G8', processor: 'Core i5 11th Gen', gpu: 'Intel Iris Xe', screen_size: '14.1' },
+      ],
+      devices: [
+        { id: 'd1', model_id: 'm1', status: 'AVAILABLE', quantity: 3, purchase_cost: 10000, list_price: 13000, stock_location: 'Main' },
+      ],
+      invoices: [],
+    });
+    assert.equal(data.rows.length, 1);
+    assert.equal(data.rows[0].display_name, 'HP 840 G8');
+  });
+
+  it('2. Identical base models with different CPU classes display only differing CPU class', () => {
+    const data = buildModelReportData({
+      models: [
+        { id: 'm1', brand: 'HP', model_name: '840 G8', processor: 'Core i5 11th Gen', gpu: 'Intel Iris Xe', screen_size: '14.1' },
+        { id: 'm2', brand: 'HP', model_name: '840 G8', processor: 'Core i3 11th Gen', gpu: 'Intel Iris Xe', screen_size: '14.1' },
+      ],
+      devices: [
+        { id: 'd1', model_id: 'm1', status: 'AVAILABLE', quantity: 2, purchase_cost: 10000, list_price: 13000, stock_location: 'Main' },
+        { id: 'd2', model_id: 'm2', status: 'AVAILABLE', quantity: 2, purchase_cost: 8500, list_price: 11000, stock_location: 'Main' },
+      ],
+      invoices: [],
+    });
+    assert.equal(data.rows.length, 2);
+    const names = data.rows.map(r => r.display_name).sort();
+    assert.deepEqual(names, ['HP 840 G8 (Core i3)', 'HP 840 G8 (Core i5)']);
+  });
+
+  it('3. Identical base models with different screen sizes display only differing screen size', () => {
+    const data = buildModelReportData({
+      models: [
+        { id: 'm1', brand: 'Dell', model_name: 'Latitude 5420', processor: 'Core i5 11th Gen', gpu: 'Intel Iris Xe', screen_size: '14.1' },
+        { id: 'm2', brand: 'Dell', model_name: 'Latitude 5420', processor: 'Core i5 11th Gen', gpu: 'Intel Iris Xe', screen_size: '15.6 inch' },
+      ],
+      devices: [
+        { id: 'd1', model_id: 'm1', status: 'AVAILABLE', quantity: 1, purchase_cost: 9000, list_price: 12000, stock_location: 'Main' },
+        { id: 'd2', model_id: 'm2', status: 'AVAILABLE', quantity: 1, purchase_cost: 9500, list_price: 12500, stock_location: 'Main' },
+      ],
+      invoices: [],
+    });
+    const names = data.rows.map(r => r.display_name).sort();
+    assert.deepEqual(names, ['Dell Latitude 5420 (14.1")', 'Dell Latitude 5420 (15.6")']);
+  });
+
+  it('4. Multiple differing specs are displayed without repeating identical specs', () => {
+    const data = buildModelReportData({
+      models: [
+        { id: 'm1', brand: 'Lenovo', model_name: 'ThinkPad T14', processor: 'Core i5 11th Gen', gpu: 'NVIDIA MX450', screen_size: '14.1' },
+        { id: 'm2', brand: 'Lenovo', model_name: 'ThinkPad T14', processor: 'Core i7 11th Gen', gpu: 'Intel Iris Xe', screen_size: '14.1' },
+      ],
+      devices: [
+        { id: 'd1', model_id: 'm1', status: 'AVAILABLE', quantity: 1, purchase_cost: 11000, list_price: 14000, stock_location: 'Main' },
+        { id: 'd2', model_id: 'm2', status: 'AVAILABLE', quantity: 1, purchase_cost: 12500, list_price: 16000, stock_location: 'Main' },
+      ],
+      invoices: [],
+    });
+    const names = data.rows.map(r => r.display_name).sort();
+    assert.deepEqual(names, [
+      'Lenovo ThinkPad T14 (Core i5 — NVIDIA MX450)',
+      'Lenovo ThinkPad T14 (Core i7 — Intel Iris Xe)',
+    ]);
+  });
+
+  it('5. Touch/Pen notes distinguish variants within the same model_id', () => {
+    const data = buildModelReportData({
+      models: [
+        { id: 'm1', brand: 'Lenovo', model_name: 'X1 Carbon', processor: 'Core i7 11th Gen' },
+      ],
+      devices: [
+        { id: 'd1', model_id: 'm1', status: 'AVAILABLE', quantity: 2, purchase_cost: 15000, list_price: 19000, notes: 'Touch', stock_location: 'Main' },
+        { id: 'd2', model_id: 'm1', status: 'AVAILABLE', quantity: 3, purchase_cost: 14000, list_price: 18000, notes: '', stock_location: 'Main' },
+      ],
+      invoices: [],
+    });
+    assert.equal(data.rows.length, 2);
+    const names = data.rows.map(r => r.display_name).sort();
+    assert.deepEqual(names, ['Lenovo X1 Carbon', 'Lenovo X1 Carbon (Touch)']);
+  });
+
+  it('6. Different base models are never merged', () => {
+    const data = buildModelReportData({
+      models: [
+        { id: 'm1', brand: 'HP', model_name: '840 G8', processor: 'Core i5' },
+        { id: 'm2', brand: 'HP', model_name: '840 G7', processor: 'Core i5' },
+      ],
+      devices: [
+        { id: 'd1', model_id: 'm1', status: 'AVAILABLE', quantity: 1, purchase_cost: 10000, list_price: 13000, stock_location: 'Main' },
+        { id: 'd2', model_id: 'm2', status: 'AVAILABLE', quantity: 1, purchase_cost: 9000, list_price: 12000, stock_location: 'Main' },
+      ],
+      invoices: [],
+    });
+    assert.equal(data.rows.length, 2);
+  });
+
+  it('7 & 8. Cost price uses weighted average and is independent of selling price & historical revenue', () => {
+    const data = buildModelReportData({
+      models: [
+        { id: 'm1', brand: 'HP', model_name: '840 G8', default_list_price: 15000, default_cost_price: 9000 },
+      ],
+      devices: [
+        { id: 'd1', model_id: 'm1', status: 'AVAILABLE', quantity: 2, purchase_cost: 10000, list_price: 15000, stock_location: 'Main' },
+        { id: 'd2', model_id: 'm1', status: 'AVAILABLE', quantity: 2, purchase_cost: 12000, list_price: 15000, stock_location: 'Main' },
+      ],
+      invoices: [
+        { id: 'inv1', model_id: 'm1', actual_sale_price: 14200, items_count: 1, source_branch: 'Main', is_returned: false },
+      ],
+    });
+    assert.equal(data.rows[0].cost_price, 11000);
+    assert.equal(data.rows[0].selling_price, 15000);
+    assert.equal(data.rows[0].total_revenue, 14200);
+  });
+
+  it('9, 10, 11, 12 & 13. Independent visibility, blank-data controls, width recalculation, and summary row', () => {
+    const settings = getDefaultColumnSettings();
+    settings.sold.visible = false;
+    settings.available.dataMode = 'data';
+    settings.quantity.dataMode = 'blank';
+    settings.price.dataMode = 'blank';
+    settings.cost_price.dataMode = 'data';
+    settings.total.dataMode = 'blank';
+
+    const cols = getModelReportColumns({ columns: settings });
+    assert.equal(cols.some(c => c.key === 'sold'), false);
+    assert.equal(cols.some(c => c.key === 'cost_price'), true);
+    const totalWidth = cols.reduce((s, c) => s + c.widthPercent, 0);
+    assert.ok(Math.abs(totalWidth - 100) < 0.2, `Expected ~100% width, got ${totalWidth}`);
+
+    const sampleRow = {
+      model_id: 'm1',
+      brand: 'HP',
+      model_name: '840 G8',
+      display_name: 'HP 840 G8',
+      total_quantity: 5,
+      available_quantity: 4,
+      sold_quantity: 1,
+      selling_price: 15000,
+      cost_price: 11000,
+      total_revenue: 14000,
+    };
+
+    assert.equal(formatCellDisplayValue(sampleRow, 'model', settings), 'HP 840 G8');
+    assert.equal(formatCellDisplayValue(sampleRow, 'quantity', settings), '');
+    assert.equal(formatCellDisplayValue(sampleRow, 'price', settings), '');
+    assert.equal(formatCellDisplayValue(sampleRow, 'total', settings), '');
+    assert.ok(formatCellDisplayValue(sampleRow, 'cost_price', settings).includes('11'));
+
+    const totals = { total_quantity: 5, available_quantity: 4, sold_quantity: 1, total_revenue: 14000 };
+    assert.equal(formatSummaryCellValue(totals, 'quantity', settings), '');
+    assert.equal(formatSummaryCellValue(totals, 'total', settings), '');
+    assert.equal(formatSummaryCellValue(totals, 'available', settings), '4');
+
+    const html = buildModelReportPrintHtml({
+      pages: [[sampleRow]],
+      columns: cols,
+      totals,
+      columnSettings: settings,
+    });
+    assert.ok(html.includes('سعر التكلفة'));
+    assert.equal(html.includes('تم البيع'), false);
+  });
+
+  it('17. Notes column is slightly narrowed while retaining handwriting space', () => {
+    const cols = getModelReportColumns({ columns: getDefaultColumnSettings() });
+    const notesCol = cols.find(c => c.key === 'notes');
+    assert.ok(notesCol && notesCol.widthPercent >= 24 && notesCol.widthPercent <= 28);
+  });
+
+  it('18. Default configuration is blank-by-default for all 6 numeric columns', () => {
+    const defaults = getDefaultColumnSettings();
+    for (const key of ['quantity', 'available', 'sold', 'price', 'cost_price', 'total']) {
+      assert.equal(defaults[key].visible, true);
+      assert.equal(defaults[key].dataMode, 'blank');
+    }
+  });
+
+  it('19. localStorage preferences persist, restore, handle corruption, and preserve partial schemas', () => {
+    const store = new Map();
+    const mockStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, v),
+    };
+
+    // Save custom preferences
+    const custom = getDefaultColumnSettings();
+    custom.quantity = { visible: false, dataMode: 'data' };
+    custom.cost_price = { visible: true, dataMode: 'data' };
+    saveModelReportPreferences(custom, mockStorage);
+
+    const restored = loadModelReportPreferences(mockStorage);
+    assert.deepEqual(restored.quantity, { visible: false, dataMode: 'data' });
+    assert.deepEqual(restored.cost_price, { visible: true, dataMode: 'data' });
+    assert.deepEqual(restored.price, { visible: true, dataMode: 'blank' });
+
+    // Corrupted JSON falls back safely to defaults
+    mockStorage.setItem(MODEL_REPORT_PREFERENCES_STORAGE_KEY, '{corrupted-json');
+    const fallback = loadModelReportPreferences(mockStorage);
+    assert.deepEqual(fallback, getDefaultColumnSettings());
+
+    // Partial/older schema preserves valid fields and fills missing ones with defaults
+    mockStorage.setItem(
+      MODEL_REPORT_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        columns: {
+          available: { visible: true, dataMode: 'data' },
+        },
+      })
+    );
+    const merged = loadModelReportPreferences(mockStorage);
+    assert.deepEqual(merged.available, { visible: true, dataMode: 'data' });
+    assert.deepEqual(merged.cost_price, { visible: true, dataMode: 'blank' });
+  });
+});

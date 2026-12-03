@@ -548,7 +548,7 @@ test('MSS Model Reports & Quantity Printing Suite (Isolated)', async (t) => {
     const allCols = getModelReportColumns({ showQuantity: true, showPrice: true });
     assert.deepEqual(
       allCols.map((c) => c.header),
-      ['الكمية', 'الموديل', 'متاح', 'تم البيع', 'السعر', 'الإجمالي', 'ملاحظات']
+      ['الكمية', 'الموديل', 'متاح', 'تم البيع', 'السعر', 'سعر التكلفة', 'الإجمالي', 'ملاحظات']
     );
     assert.equal(allCols.reduce((s, c) => s + c.widthPercent, 0), 100);
     assert.ok(allCols.find((c) => c.key === 'notes').widthPercent >= 25);
@@ -556,14 +556,14 @@ test('MSS Model Reports & Quantity Printing Suite (Isolated)', async (t) => {
     const noQtyCols = getModelReportColumns({ showQuantity: false, showPrice: true });
     assert.deepEqual(
       noQtyCols.map((c) => c.header),
-      ['الموديل', 'متاح', 'تم البيع', 'السعر', 'الإجمالي', 'ملاحظات']
+      ['الموديل', 'متاح', 'تم البيع', 'السعر', 'سعر التكلفة', 'الإجمالي', 'ملاحظات']
     );
     assert.equal(noQtyCols.reduce((s, c) => s + c.widthPercent, 0), 100);
 
     const noPriceCols = getModelReportColumns({ showQuantity: true, showPrice: false });
     assert.deepEqual(
       noPriceCols.map((c) => c.header),
-      ['الكمية', 'الموديل', 'متاح', 'تم البيع', 'الإجمالي', 'ملاحظات']
+      ['الكمية', 'الموديل', 'متاح', 'تم البيع', 'سعر التكلفة', 'الإجمالي', 'ملاحظات']
     );
     assert.equal(noPriceCols.reduce((s, c) => s + c.widthPercent, 0), 100);
     assert.ok(noPriceCols.some((c) => c.key === 'total'), 'الإجمالي must stay visible when السعر is hidden');
@@ -583,7 +583,7 @@ test('MSS Model Reports & Quantity Printing Suite (Isolated)', async (t) => {
     // Compact widths & 1,000+ formatting check
     assert.equal(allCols.find((c) => c.key === 'quantity').widthPercent, 6);
     assert.equal(allCols.find((c) => c.key === 'available').widthPercent, 6);
-    assert.equal(allCols.find((c) => c.key === 'sold').widthPercent, 7);
+    assert.equal(allCols.find((c) => c.key === 'sold').widthPercent, 6.5);
     assert.equal(formatCellDisplayValue(sampleRows[0], 'quantity'), '1,000');
 
     // Empty Notes cell data check
@@ -706,8 +706,8 @@ test('MSS Model Reports & Quantity Printing Suite (Isolated)', async (t) => {
     assert.ok(summaryIdx > modelReportsIdx, 'ملخص كميات الموديلات must appear AFTER تقارير موديلات الاجهزة');
     assert.ok(soldIdx > summaryIdx, 'تقرير الأجهزة المباعة order must be preserved');
 
-    assert.match(modelSectionSrc, /إظهار عمود الكمية/);
-    assert.match(modelSectionSrc, /إظهار عمود السعر/);
+    assert.match(modelSectionSrc, /إعدادات الأعمدة/);
+    assert.match(modelSectionSrc, /سعر التكلفة/);
     assert.match(modelSectionSrc, /معاينة/);
     assert.match(modelSectionSrc, /حفظ كصورة/);
     assert.match(modelSectionSrc, /حفظ PDF/);
