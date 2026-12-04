@@ -19,6 +19,7 @@ import {
   getModelReportColumns,
   getDefaultColumnSettings,
   loadModelReportPreferences,
+  loadModelReportWholesaleDiscount,
   saveModelReportPreferences,
   paginateModelReportRows,
   formatCellDisplayValue,
@@ -59,6 +60,7 @@ interface PrintablePageSheetProps {
   rows: ModelReportRow[];
   columns: ModelReportColumnDef[];
   columnSettings?: Partial<ModelReportColumnSettingsMap>;
+  wholesaleDiscount?: number;
   totals?: ModelReportData['totals'];
   showSummaryRow?: boolean;
   fixedDimensions?: boolean;
@@ -73,6 +75,7 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
   rows,
   columns,
   columnSettings,
+  wholesaleDiscount = 0,
   totals,
   showSummaryRow = false,
   fixedDimensions = false,
@@ -142,7 +145,7 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
                 }}
               >
                 {columns.map(col => {
-                  const text = formatCellDisplayValue(row, col.key, columnSettings);
+                  const text = formatCellDisplayValue(row, col.key, columnSettings, wholesaleDiscount);
                   const textAlign =
                     col.align === 'right' ? 'right' : col.align === 'left' ? 'left' : 'center';
                   const fontWeight = col.key === 'model' || col.key === 'total' ? 600 : 500;
@@ -182,6 +185,26 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
                             height: '14px',
                           }}
                         />
+                      ) : col.key === 'model' &&
+                        row.display_spec_parts &&
+                        row.display_spec_parts.length > 0 &&
+                        row.base_display_name ? (
+                        <span>
+                          {row.base_display_name} (
+                          {row.display_spec_parts.map((part, idx) => (
+                            <React.Fragment key={idx}>
+                              {idx > 0 && ' — '}
+                              {part.isDiff ? (
+                                <span style={{ color: '#dc2626', fontWeight: 700 }}>
+                                  {part.text}
+                                </span>
+                              ) : (
+                                part.text
+                              )}
+                            </React.Fragment>
+                          ))}
+                          )
+                        </span>
                       ) : fixedDimensions ? (
                         text
                       ) : (
@@ -260,6 +283,14 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
   const [columnSettings, setColumnSettings] = useState<ModelReportColumnSettingsMap>(() =>
     loadModelReportPreferences()
   );
+  const [wholesaleDiscount, setWholesaleDiscount] = useState<number>(() =>
+    loadModelReportWholesaleDiscount()
+  );
+  const [discountInput, setDiscountInput] = useState<string>(() => {
+    const saved = loadModelReportWholesaleDiscount();
+    return saved > 0 ? String(saved) : '';
+  });
+  const [discountError, setDiscountError] = useState<string | null>(null);
 
   const toggleColumnVisibility = (key: ModelReportConfigurableColumnKey) => {
     setColumnSettings(prev => {
@@ -267,7 +298,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
         ...prev,
         [key]: { ...prev[key], visible: !prev[key].visible },
       };
-      saveModelReportPreferences(next);
+      saveModelReportPreferences(next, undefined, wholesaleDiscount);
       return next;
     });
   };
@@ -281,9 +312,28 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
         ...prev,
         [key]: { ...prev[key], dataMode },
       };
-      saveModelReportPreferences(next);
+      saveModelReportPreferences(next, undefined, wholesaleDiscount);
       return next;
     });
+  };
+
+  const handleDiscountInputChange = (raw: string) => {
+    setDiscountInput(raw);
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+      setDiscountError(null);
+      setWholesaleDiscount(0);
+      saveModelReportPreferences(columnSettings, undefined, 0);
+      return;
+    }
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num < 0) {
+      setDiscountError('يرجى إدخال قيمة خصم صحيحة غير سالبة.');
+      return;
+    }
+    setDiscountError(null);
+    setWholesaleDiscount(num);
+    saveModelReportPreferences(columnSettings, undefined, num);
   };
 
   // Preview modal & export states
@@ -417,6 +467,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
         branch: selectedBranch,
         totals: reportData.totals,
         columnSettings,
+        wholesaleDiscount,
       });
     } catch (err: any) {
       showNotification({
@@ -536,8 +587,9 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                     { key: 'quantity', label: 'الكمية' },
                     { key: 'available', label: 'متاح' },
                     { key: 'sold', label: 'تم البيع' },
-                    { key: 'price', label: 'السعر' },
                     { key: 'cost_price', label: 'سعر التكلفة' },
+                    { key: 'price', label: 'السعر القطاعي' },
+                    { key: 'wholesale_price', label: 'سعر الجملة' },
                     { key: 'total', label: 'الإجمالي' },
                   ] as const
                 ).map(col => {
@@ -545,28 +597,63 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                   return (
                     <div
                       key={col.key}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-slate-200 bg-slate-50/50"
+                      className="flex flex-col gap-2 px-2.5 py-1.5 rounded border border-slate-200 bg-slate-50/50"
                     >
-                      <label className="flex items-center gap-2 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={cfg.visible}
-                          onChange={() => toggleColumnVisibility(col.key)}
-                          className="w-3.5 h-3.5 text-slate-900 rounded border-slate-300 focus:ring-slate-500 cursor-pointer"
-                        />
-                        <span className="text-xs font-bold text-slate-900">{col.label}</span>
-                      </label>
-                      <select
-                        value={cfg.dataMode}
-                        disabled={!cfg.visible}
-                        onChange={e =>
-                          setColumnDataMode(col.key, e.target.value as ModelReportColumnDataMode)
-                        }
-                        className="text-[11px] font-semibold px-1.5 py-1 rounded border border-slate-300 bg-white text-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                      >
-                        <option value="blank">فارغ</option>
-                        <option value="data">عرض البيانات</option>
-                      </select>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={cfg.visible}
+                            onChange={() => toggleColumnVisibility(col.key)}
+                            className="w-3.5 h-3.5 text-slate-900 rounded border-slate-300 focus:ring-slate-500 cursor-pointer"
+                          />
+                          <span className="text-xs font-bold text-slate-900">{col.label}</span>
+                        </label>
+                        <select
+                          value={cfg.dataMode}
+                          disabled={!cfg.visible}
+                          onChange={e =>
+                            setColumnDataMode(col.key, e.target.value as ModelReportColumnDataMode)
+                          }
+                          className="text-[11px] font-semibold px-1.5 py-1 rounded border border-slate-300 bg-white text-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                          <option value="blank">فارغ</option>
+                          <option value="data">عرض البيانات</option>
+                        </select>
+                      </div>
+                      {col.key === 'wholesale_price' &&
+                        cfg.visible &&
+                        cfg.dataMode === 'data' && (
+                          <div className="pt-1.5 border-t border-slate-200 transition-all duration-200 ease-out motion-reduce:transition-none">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-[11px] font-bold text-slate-700">
+                                قيمة الخصم من سعر القطاعي (ج.م):
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={discountInput}
+                                onChange={e => handleDiscountInputChange(e.target.value)}
+                                placeholder="0"
+                                className="w-24 text-xs font-semibold px-2 py-1 rounded border border-slate-300 bg-white text-slate-900 focus:ring-2 focus:ring-slate-500"
+                              />
+                            </div>
+                            {discountError && (
+                              <div className="mt-1 text-[11px] font-semibold text-red-600">
+                                {discountError}
+                              </div>
+                            )}
+                            {!discountError &&
+                              reportData.rows.some(
+                                r => r.selling_price > 0 && wholesaleDiscount > r.selling_price
+                              ) && (
+                                <div className="mt-1 text-[11px] font-semibold text-amber-700">
+                                  تنبيه: قيمة الخصم أكبر من سعر القطاعي لبعض الموديلات.
+                                </div>
+                              )}
+                          </div>
+                        )}
                     </div>
                   );
                 })}
@@ -623,6 +710,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                     rows={pageRows}
                     columns={activeColumns}
                     columnSettings={columnSettings}
+                    wholesaleDiscount={wholesaleDiscount}
                     totals={reportData.totals}
                     showSummaryRow={pageIdx === pages.length - 1}
                   />
@@ -702,6 +790,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                     rows={pageRows}
                     columns={activeColumns}
                     columnSettings={columnSettings}
+                    wholesaleDiscount={wholesaleDiscount}
                     totals={reportData.totals}
                     showSummaryRow={pageIdx === pages.length - 1}
                   />
@@ -760,7 +849,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                     {col.key === 'notes' ? (
                       <div style={{ width: '92%', margin: '0 auto', borderBottom: '1.5px dotted #4b5563', height: '14px' }} />
                     ) : (
-                      formatCellDisplayValue(row, col.key, columnSettings)
+                      formatCellDisplayValue(row, col.key, columnSettings, wholesaleDiscount)
                     )}
                   </td>
                 ))}

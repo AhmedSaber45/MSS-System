@@ -156,8 +156,9 @@ export type ModelReportColumnKey =
   | 'model'
   | 'available'
   | 'sold'
-  | 'price'
   | 'cost_price'
+  | 'price'
+  | 'wholesale_price'
   | 'total'
   | 'notes';
 
@@ -165,8 +166,9 @@ export type ModelReportConfigurableColumnKey =
   | 'quantity'
   | 'available'
   | 'sold'
-  | 'price'
   | 'cost_price'
+  | 'price'
+  | 'wholesale_price'
   | 'total';
 
 export type ModelReportColumnDataMode = 'data' | 'blank';
@@ -183,11 +185,18 @@ export interface ModelReportColumnDef {
   align: 'center' | 'right' | 'left';
 }
 
+export interface ModelReportSpecPart {
+  text: string;
+  isDiff: boolean;
+}
+
 export interface ModelReportRow {
   model_id: string;
   brand: string;
   model_name: string;
+  base_display_name?: string;
   display_name: string;
+  display_spec_parts?: ModelReportSpecPart[];
   total_quantity: number;
   available_quantity: number;
   sold_quantity: number;

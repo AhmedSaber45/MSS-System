@@ -11,7 +11,7 @@ import {
 } from './mssInventoryAggregation.ts';
 import { formatArabicExportFilename, formatBrandAndModel } from './mssWholesaleExportService.ts';
 import {
-  computeDistinguishingSpecLabels,
+  computeDistinguishingSpecParts,
   extractDistinguishingFeatures,
   extractModelSpecs,
   normalizeBaseModelKey,
@@ -49,6 +49,7 @@ export const MODEL_REPORT_PREFERENCES_STORAGE_KEY =
 export interface ModelReportStoredPreferences {
   version: 1;
   columns: ModelReportColumnSettingsMap;
+  wholesaleDiscount?: number;
 }
 
 export function getDefaultColumnSettings(): ModelReportColumnSettingsMap {
@@ -56,8 +57,9 @@ export function getDefaultColumnSettings(): ModelReportColumnSettingsMap {
     quantity: { visible: true, dataMode: 'blank' },
     available: { visible: true, dataMode: 'blank' },
     sold: { visible: true, dataMode: 'blank' },
-    price: { visible: true, dataMode: 'blank' },
     cost_price: { visible: true, dataMode: 'blank' },
+    price: { visible: true, dataMode: 'blank' },
+    wholesale_price: { visible: true, dataMode: 'blank' },
     total: { visible: true, dataMode: 'blank' },
   };
 }
@@ -92,8 +94,9 @@ export function loadModelReportPreferences(
       'quantity',
       'available',
       'sold',
-      'price',
       'cost_price',
+      'price',
+      'wholesale_price',
       'total',
     ];
     const result = { ...defaults };
@@ -115,12 +118,34 @@ export function loadModelReportPreferences(
   }
 }
 
+export function loadModelReportWholesaleDiscount(
+  storage?: Pick<Storage, 'getItem'> | null
+): number {
+  const targetStorage =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage
+        : null;
+  if (!targetStorage) return 0;
+  try {
+    const raw = targetStorage.getItem(MODEL_REPORT_PREFERENCES_STORAGE_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw);
+    const val = Number(parsed?.wholesaleDiscount);
+    return Number.isFinite(val) && val >= 0 ? roundMoney(val) : 0;
+  } catch {
+    return 0;
+  }
+}
+
 /**
- * Persists column preferences to localStorage immediately.
+ * Persists column preferences (and optional wholesale discount) to localStorage immediately.
  */
 export function saveModelReportPreferences(
   columns: ModelReportColumnSettingsMap,
-  storage?: Pick<Storage, 'setItem'> | null
+  storage?: Pick<Storage, 'setItem' | 'getItem'> | null,
+  wholesaleDiscount?: number
 ): void {
   const targetStorage =
     storage !== undefined
@@ -132,9 +157,17 @@ export function saveModelReportPreferences(
   if (!targetStorage) return;
 
   try {
+    let discountToSave = wholesaleDiscount;
+    if (discountToSave === undefined && 'getItem' in targetStorage && typeof targetStorage.getItem === 'function') {
+      discountToSave = loadModelReportWholesaleDiscount(targetStorage);
+    }
     const payload: ModelReportStoredPreferences = {
       version: 1,
       columns,
+      wholesaleDiscount:
+        typeof discountToSave === 'number' && Number.isFinite(discountToSave) && discountToSave >= 0
+          ? roundMoney(discountToSave)
+          : 0,
     };
     targetStorage.setItem(MODEL_REPORT_PREFERENCES_STORAGE_KEY, JSON.stringify(payload));
   } catch {
@@ -161,8 +194,9 @@ export function getModelReportColumns(
       quantity: options.columns.quantity ?? defaults.quantity,
       available: options.columns.available ?? defaults.available,
       sold: options.columns.sold ?? defaults.sold,
-      price: options.columns.price ?? defaults.price,
       cost_price: options.columns.cost_price ?? defaults.cost_price,
+      price: options.columns.price ?? defaults.price,
+      wholesale_price: options.columns.wholesale_price ?? defaults.wholesale_price,
       total: options.columns.total ?? defaults.total,
     };
   } else if ('showQuantity' in options || 'showPrice' in options) {
@@ -178,8 +212,9 @@ export function getModelReportColumns(
       quantity: partial.quantity ?? defaults.quantity,
       available: partial.available ?? defaults.available,
       sold: partial.sold ?? defaults.sold,
-      price: partial.price ?? defaults.price,
       cost_price: partial.cost_price ?? defaults.cost_price,
+      price: partial.price ?? defaults.price,
+      wholesale_price: partial.wholesale_price ?? defaults.wholesale_price,
       total: partial.total ?? defaults.total,
     };
   }
@@ -194,56 +229,63 @@ export function getModelReportColumns(
     {
       key: 'quantity',
       header: 'الكمية',
-      baseWidth: 6,
+      baseWidth: 5.5,
       align: 'center',
       visible: settings.quantity.visible,
     },
     {
       key: 'model',
       header: 'الموديل',
-      baseWidth: 27,
+      baseWidth: 26,
       align: 'right',
       visible: true,
     },
     {
       key: 'available',
       header: 'متاح',
-      baseWidth: 6,
+      baseWidth: 5.5,
       align: 'center',
       visible: settings.available.visible,
     },
     {
       key: 'sold',
       header: 'تم البيع',
-      baseWidth: 6.5,
+      baseWidth: 6,
       align: 'center',
       visible: settings.sold.visible,
     },
     {
-      key: 'price',
-      header: 'السعر',
-      baseWidth: 8.5,
-      align: 'center',
-      visible: settings.price.visible,
-    },
-    {
       key: 'cost_price',
       header: 'سعر التكلفة',
-      baseWidth: 9,
+      baseWidth: 8,
       align: 'center',
       visible: settings.cost_price.visible,
     },
     {
+      key: 'price',
+      header: 'السعر القطاعي',
+      baseWidth: 8,
+      align: 'center',
+      visible: settings.price.visible,
+    },
+    {
+      key: 'wholesale_price',
+      header: 'سعر الجملة',
+      baseWidth: 8,
+      align: 'center',
+      visible: settings.wholesale_price.visible,
+    },
+    {
       key: 'total',
       header: 'الإجمالي',
-      baseWidth: 11,
+      baseWidth: 10,
       align: 'center',
       visible: settings.total.visible,
     },
     {
       key: 'notes',
-      header: 'ملاحظات',
-      baseWidth: 26,
+      header: 'الملاحظات',
+      baseWidth: 23,
       align: 'right',
       visible: true,
     },
@@ -515,11 +557,11 @@ export function buildModelReportData(params: {
     baseModelGroups.set(baseKey, list);
   }
 
-  const specSuffixMap = new Map<string, string>();
+  const specPartsMap = new Map<string, Array<{ text: string; isDiff: boolean }>>();
   for (const group of baseModelGroups.values()) {
-    const labels = computeDistinguishingSpecLabels(group);
-    for (const [k, v] of labels.entries()) {
-      specSuffixMap.set(k, v);
+    const partsByVariant = computeDistinguishingSpecParts(group);
+    for (const [k, v] of partsByVariant.entries()) {
+      specPartsMap.set(k, v);
     }
   }
 
@@ -548,14 +590,17 @@ export function buildModelReportData(params: {
 
     const baseDisplay = formatBrandAndModel(entry.brand, entry.model_name);
     const cleanBase = baseDisplay === '---' ? entry.model_name || 'موديل غير محدد' : baseDisplay;
-    const specSuffix = specSuffixMap.get(entry.variant_key) || '';
+    const specParts = specPartsMap.get(entry.variant_key) || [];
+    const specSuffix = specParts.map(p => p.text).join(' — ');
     const displayName = specSuffix ? `${cleanBase} (${specSuffix})` : cleanBase;
 
     rows.push({
       model_id: entry.model_id,
       brand: entry.brand,
       model_name: entry.model_name,
+      base_display_name: cleanBase,
       display_name: displayName,
+      display_spec_parts: specParts,
       total_quantity: entry.total_quantity,
       available_quantity: entry.available_quantity,
       sold_quantity: entry.sold_quantity,
@@ -684,7 +729,8 @@ export function formatModelReportFilename(
 export function formatCellDisplayValue(
   row: ModelReportRow,
   key: ModelReportColumnDef['key'],
-  columnSettings?: Partial<ModelReportColumnSettingsMap>
+  columnSettings?: Partial<ModelReportColumnSettingsMap>,
+  wholesaleDiscount: number = 0
 ): string {
   if (key !== 'model' && key !== 'notes') {
     const cfg = columnSettings?.[key as ModelReportConfigurableColumnKey];
@@ -702,10 +748,16 @@ export function formatCellDisplayValue(
       return new Intl.NumberFormat('en-US').format(row.available_quantity);
     case 'sold':
       return new Intl.NumberFormat('en-US').format(row.sold_quantity);
-    case 'price':
-      return formatCurrency(row.selling_price);
     case 'cost_price':
       return row.cost_price != null && row.cost_price > 0 ? formatCurrency(row.cost_price) : '';
+    case 'price':
+      return formatCurrency(row.selling_price);
+    case 'wholesale_price': {
+      if (row.selling_price <= 0) return '';
+      if (!Number.isFinite(wholesaleDiscount) || wholesaleDiscount < 0) return '';
+      if (wholesaleDiscount > row.selling_price) return '';
+      return formatCurrency(roundMoney(row.selling_price - wholesaleDiscount));
+    }
     case 'total':
       return formatCurrency(row.total_revenue);
     case 'notes':
@@ -737,6 +789,8 @@ export function formatSummaryCellValue(
     case 'price':
       return '';
     case 'cost_price':
+      return '';
+    case 'wholesale_price':
       return '';
     case 'total':
       return formatCurrency(totals.total_revenue);
@@ -1028,8 +1082,9 @@ export function buildModelReportPrintHtml(params: {
   columns: ModelReportColumnDef[];
   totals?: ModelReportData['totals'];
   columnSettings?: Partial<ModelReportColumnSettingsMap>;
+  wholesaleDiscount?: number;
 }): string {
-  const { pages, columns, totals, columnSettings } = params;
+  const { pages, columns, totals, columnSettings, wholesaleDiscount = 0 } = params;
 
   const colgroup = columns
     .map(c => `<col style="width: ${c.widthPercent}%;" />`)
@@ -1055,7 +1110,17 @@ export function buildModelReportPrintHtml(params: {
           const bg = rowIdx % 2 === 0 ? '#ffffff' : '#f3f4f6';
           const cells = columns
             .map(col => {
-              const val = formatCellDisplayValue(row, col.key, columnSettings);
+              if (col.key === 'model' && row.display_spec_parts && row.display_spec_parts.length > 0 && row.base_display_name) {
+                const partsHtml = row.display_spec_parts
+                  .map(p =>
+                    p.isDiff
+                      ? `<span style="color: #dc2626; font-weight: 700;">${escapeHtml(p.text)}</span>`
+                      : escapeHtml(p.text)
+                  )
+                  .join(' — ');
+                return `<td style="background-color: ${bg}; color: #000000; font-size: 12px; font-weight: 600; padding: 5px 6px; border: 1px solid #374151; text-align: ${col.align}; vertical-align: middle; line-height: 1.35; word-break: break-word;">${escapeHtml(row.base_display_name)} (${partsHtml})</td>`;
+              }
+              const val = formatCellDisplayValue(row, col.key, columnSettings, wholesaleDiscount);
               const textAlign = col.align === 'right' ? 'right' : col.align === 'left' ? 'left' : 'center';
               const fontWeight = col.key === 'model' || col.key === 'total' ? '600' : '500';
               const extraDir = col.key === 'model' ? 'dir="auto"' : '';
@@ -1134,14 +1199,21 @@ export async function printModelReport(params: {
   branch: string;
   totals?: ModelReportData['totals'];
   columnSettings?: Partial<ModelReportColumnSettingsMap>;
+  wholesaleDiscount?: number;
 }): Promise<void> {
-  const { pages, columns, branch, totals, columnSettings } = params;
+  const { pages, columns, branch, totals, columnSettings, wholesaleDiscount = 0 } = params;
   if (!pages || pages.length === 0) {
     throw new Error('لا توجد بيانات للطباعة.');
   }
 
   const title = formatModelReportFilename(branch, 'pdf').replace(/\.pdf$/i, '');
-  const html = buildModelReportPrintHtml({ pages, columns, totals, columnSettings });
+  const html = buildModelReportPrintHtml({
+    pages,
+    columns,
+    totals,
+    columnSettings,
+    wholesaleDiscount,
+  });
 
   await documentPrintService.printHtml(html, {
     title,

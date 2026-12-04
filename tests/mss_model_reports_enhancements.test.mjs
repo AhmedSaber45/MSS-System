@@ -13,10 +13,10 @@ import {
 } from '../src/services/mssModelReportService.ts';
 
 describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', () => {
-  it('1. Identical models with identical specs display only base model name', () => {
+  it('1. Identical models always display core specs (CPU, RAM without GB, Storage) when available', () => {
     const data = buildModelReportData({
       models: [
-        { id: 'm1', brand: 'HP', model_name: '840 G8', processor: 'Core i5 11th Gen', gpu: 'Intel Iris Xe', screen_size: '14.1' },
+        { id: 'm1', brand: 'Dell', model_name: 'Latitude 5420', processor: 'Core i5 11th Gen', ram: '16GB', storage: '512GB SSD', gpu: 'Intel Iris Xe', screen_size: '14.1' },
       ],
       devices: [
         { id: 'd1', model_id: 'm1', status: 'AVAILABLE', quantity: 3, purchase_cost: 10000, list_price: 13000, stock_location: 'Main' },
@@ -24,7 +24,8 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
       invoices: [],
     });
     assert.equal(data.rows.length, 1);
-    assert.equal(data.rows[0].display_name, 'HP 840 G8');
+    assert.equal(data.rows[0].display_name, 'Dell Latitude 5420 (Core i5 — 16 — 512 SSD)');
+    assert.equal(data.rows[0].display_spec_parts.every(p => p.isDiff === false), true);
   });
 
   it('2. Identical base models with different CPU classes display only differing CPU class', () => {
@@ -57,7 +58,10 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
       invoices: [],
     });
     const names = data.rows.map(r => r.display_name).sort();
-    assert.deepEqual(names, ['Dell Latitude 5420 (14.1")', 'Dell Latitude 5420 (15.6")']);
+    assert.deepEqual(names, ['Dell Latitude 5420 (Core i5 — 14.1")', 'Dell Latitude 5420 (Core i5 — 15.6")']);
+    const row14 = data.rows.find(r => r.display_name.includes('14.1'));
+    assert.equal(row14.display_spec_parts.find(p => p.text === 'Core i5').isDiff, false);
+    assert.equal(row14.display_spec_parts.find(p => p.text === '14.1"').isDiff, true);
   });
 
   it('4. Multiple differing specs are displayed without repeating identical specs', () => {
@@ -92,7 +96,7 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
     });
     assert.equal(data.rows.length, 2);
     const names = data.rows.map(r => r.display_name).sort();
-    assert.deepEqual(names, ['Lenovo X1 Carbon', 'Lenovo X1 Carbon (Touch)']);
+    assert.deepEqual(names, ['Lenovo X1 Carbon (Core i7 — Touch)', 'Lenovo X1 Carbon (Core i7)']);
   });
 
   it('6. Different base models are never merged', () => {
@@ -180,7 +184,27 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
   it('17. Notes column is slightly narrowed while retaining handwriting space', () => {
     const cols = getModelReportColumns({ columns: getDefaultColumnSettings() });
     const notesCol = cols.find(c => c.key === 'notes');
-    assert.ok(notesCol && notesCol.widthPercent >= 24 && notesCol.widthPercent <= 28);
+    assert.ok(notesCol && notesCol.widthPercent >= 20 && notesCol.widthPercent <= 26);
+  });
+
+  it('20. Wholesale price calculation, validation, and non-negative guard', () => {
+    const settings = getDefaultColumnSettings();
+    settings.wholesale_price.dataMode = 'data';
+    const row = {
+      model_id: 'm1',
+      brand: 'Dell',
+      model_name: '5420',
+      display_name: 'Dell 5420',
+      total_quantity: 2,
+      available_quantity: 2,
+      sold_quantity: 0,
+      selling_price: 12500,
+      cost_price: 10000,
+      total_revenue: 0,
+    };
+    assert.ok(formatCellDisplayValue(row, 'wholesale_price', settings, 500).includes('12,000'));
+    assert.equal(formatCellDisplayValue(row, 'wholesale_price', settings, 15000), '');
+    assert.equal(formatCellDisplayValue(row, 'wholesale_price', settings, -100), '');
   });
 
   it('18. Default configuration is blank-by-default for all 6 numeric columns', () => {

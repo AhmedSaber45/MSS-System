@@ -1,7 +1,10 @@
 import type { MSSCatalogModel } from '../types/mssCatalog.ts';
+import type { ModelReportSpecPart } from '../types/mssReports.ts';
 
 export interface ExtractedModelSpecs {
   processorClass: string;
+  ram: string;
+  storage: string;
   processorGen: string;
   gpu: string;
   screenSize: string;
@@ -134,12 +137,64 @@ export function extractDistinguishingFeatures(
   return features;
 }
 
+/**
+ * Normalizes RAM capacity without the "GB" suffix (e.g., "16GB", "16 GB", "16" -> "16").
+ */
+export function extractRam(ram?: string | null, specifications?: string | null): string {
+  const raw = cleanRawSpec(ram);
+  if (raw) {
+    const m = raw.match(/\b(\d{1,3})\s*(?:gb|g|جيجا)?\b/i);
+    if (m) return m[1];
+    return raw.replace(/\s*(?:gb|جيجا)\b/gi, '').trim();
+  }
+  const specs = cleanRawSpec(specifications);
+  if (specs) {
+    const m = specs.match(/\b(\d{1,3})\s*(?:gb|g)\s*(?:ram|ddr\d?)?\b/i);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+/**
+ * Normalizes storage capacity while preserving SSD/HDD/NVMe type distinctions.
+ */
+export function extractStorage(storage?: string | null, specifications?: string | null): string {
+  const raw = cleanRawSpec(storage);
+  if (raw) {
+    return raw
+      .replace(/\b(\d+)\s*gb\b/gi, '$1')
+      .replace(/\b(\d+)\s*tb\b/gi, '$1 TB')
+      .replace(/\bssd\b/gi, 'SSD')
+      .replace(/\bhdd\b/gi, 'HDD')
+      .replace(/\bnvme\b/gi, 'NVMe')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  const specs = cleanRawSpec(specifications);
+  if (specs) {
+    const m = specs.match(/\b(\d{2,4}\s*(?:gb|tb)?\s*(?:nvme\s*)?(?:ssd|hdd))\b/i);
+    if (m) {
+      return m[1]
+        .replace(/\b(\d+)\s*gb\b/gi, '$1')
+        .replace(/\b(\d+)\s*tb\b/gi, '$1 TB')
+        .replace(/\bssd\b/gi, 'SSD')
+        .replace(/\bhdd\b/gi, 'HDD')
+        .replace(/\bnvme\b/gi, 'NVMe')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+  }
+  return '';
+}
+
 export function extractModelSpecs(
   catalogModel?: MSSCatalogModel | null,
   deviceNotes?: string | null
 ): ExtractedModelSpecs {
   return {
     processorClass: extractProcessorClass(catalogModel?.processor, catalogModel?.specifications),
+    ram: extractRam(catalogModel?.ram, catalogModel?.specifications),
+    storage: extractStorage(catalogModel?.storage, catalogModel?.specifications),
     processorGen: extractProcessorGen(catalogModel?.processor, catalogModel?.specifications),
     gpu: extractGpu(catalogModel?.gpu),
     screenSize: extractScreenSize(catalogModel?.screen_size, catalogModel?.specifications),
@@ -153,48 +208,41 @@ export function normalizeBaseModelKey(brand: string, modelName: string): string 
 
 /**
  * Given a list of variants sharing the same base model (brand + model_name),
- * computes the minimal distinguishing specification suffix for each variant.
- * Returns a Map from variantKey -> formatted suffix (e.g. "Core i5 — NVIDIA MX450" or "").
+ * always includes core specs (processorClass, ram, storage) when available,
+ * and marks differing specs (including additional GPU, screenSize, processorGen, features)
+ * with `isDiff: true` so they can be highlighted in red.
  */
-export function computeDistinguishingSpecLabels(
+export function computeDistinguishingSpecParts(
   variants: Array<{ variantKey: string; specs: ExtractedModelSpecs }>
-): Map<string, string> {
-  const result = new Map<string, string>();
-  if (variants.length <= 1) {
-    for (const v of variants) {
-      result.set(v.variantKey, '');
-    }
+): Map<string, ModelReportSpecPart[]> {
+  const result = new Map<string, ModelReportSpecPart[]>();
+  if (variants.length === 0) return result;
+
+  if (variants.length === 1) {
+    const v = variants[0];
+    const parts: ModelReportSpecPart[] = [];
+    if (v.specs.processorClass) parts.push({ text: v.specs.processorClass, isDiff: false });
+    if (v.specs.ram) parts.push({ text: v.specs.ram, isDiff: false });
+    if (v.specs.storage) parts.push({ text: v.specs.storage, isDiff: false });
+    result.set(v.variantKey, parts);
     return result;
   }
 
-  const distinctProcessorClasses = new Set(
-    variants.map(v => v.specs.processorClass.toLowerCase()).filter(Boolean)
-  );
-  const distinctProcessorGens = new Set(
-    variants.map(v => v.specs.processorGen.toLowerCase()).filter(Boolean)
-  );
-  const distinctGpus = new Set(
-    variants.map(v => v.specs.gpu.toLowerCase()).filter(Boolean)
-  );
-  const distinctScreens = new Set(
-    variants.map(v => v.specs.screenSize.toLowerCase()).filter(Boolean)
-  );
+  const hasDiff = (getter: (s: ExtractedModelSpecs) => string): boolean => {
+    const distinct = new Set(variants.map(v => getter(v.specs).toLowerCase()).filter(Boolean));
+    return (
+      distinct.size > 1 ||
+      (distinct.size === 1 && variants.some(v => !getter(v.specs)))
+    );
+  };
 
-  // Also check if a dimension is present on some variants and absent on others
-  const hasProcessorClassDiff =
-    distinctProcessorClasses.size > 1 ||
-    (distinctProcessorClasses.size === 1 && variants.some(v => !v.specs.processorClass));
-  const hasProcessorGenDiff =
-    distinctProcessorGens.size > 1 ||
-    (distinctProcessorGens.size === 1 && variants.some(v => !v.specs.processorGen));
-  const hasGpuDiff =
-    distinctGpus.size > 1 ||
-    (distinctGpus.size === 1 && variants.some(v => !v.specs.gpu));
-  const hasScreenDiff =
-    distinctScreens.size > 1 ||
-    (distinctScreens.size === 1 && variants.some(v => !v.specs.screenSize));
+  const hasProcessorClassDiff = hasDiff(s => s.processorClass);
+  const hasRamDiff = hasDiff(s => s.ram);
+  const hasStorageDiff = hasDiff(s => s.storage);
+  const hasProcessorGenDiff = hasDiff(s => s.processorGen);
+  const hasGpuDiff = hasDiff(s => s.gpu);
+  const hasScreenDiff = hasDiff(s => s.screenSize);
 
-  // For features (Touch, Pen, etc.), only include a feature if some variants have it and some don't
   const allFeatures = new Set<string>();
   for (const v of variants) {
     for (const f of v.specs.features) {
@@ -210,25 +258,33 @@ export function computeDistinguishingSpecLabels(
   }
 
   for (const v of variants) {
-    const parts: string[] = [];
-    if (hasProcessorClassDiff && v.specs.processorClass) {
-      parts.push(v.specs.processorClass);
+    const parts: ModelReportSpecPart[] = [];
+    // Core specs: always displayed when available; highlighted if differing
+    if (v.specs.processorClass) {
+      parts.push({ text: v.specs.processorClass, isDiff: hasProcessorClassDiff });
     }
+    if (v.specs.ram) {
+      parts.push({ text: v.specs.ram, isDiff: hasRamDiff });
+    }
+    if (v.specs.storage) {
+      parts.push({ text: v.specs.storage, isDiff: hasStorageDiff });
+    }
+    // Additional specs: displayed only when distinguishing, and highlighted
     if (hasProcessorGenDiff && v.specs.processorGen) {
-      parts.push(v.specs.processorGen);
+      parts.push({ text: v.specs.processorGen, isDiff: true });
     }
     if (hasGpuDiff && v.specs.gpu) {
-      parts.push(v.specs.gpu);
+      parts.push({ text: v.specs.gpu, isDiff: true });
     }
     if (hasScreenDiff && v.specs.screenSize) {
-      parts.push(v.specs.screenSize);
+      parts.push({ text: v.specs.screenSize, isDiff: true });
     }
     for (const f of v.specs.features) {
       if (distinguishingFeatures.has(f)) {
-        parts.push(f);
+        parts.push({ text: f, isDiff: true });
       }
     }
-    result.set(v.variantKey, parts.join(' — '));
+    result.set(v.variantKey, parts);
   }
 
   return result;

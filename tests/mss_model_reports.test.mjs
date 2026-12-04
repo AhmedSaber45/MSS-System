@@ -548,24 +548,24 @@ test('MSS Model Reports & Quantity Printing Suite (Isolated)', async (t) => {
     const allCols = getModelReportColumns({ showQuantity: true, showPrice: true });
     assert.deepEqual(
       allCols.map((c) => c.header),
-      ['الكمية', 'الموديل', 'متاح', 'تم البيع', 'السعر', 'سعر التكلفة', 'الإجمالي', 'ملاحظات']
+      ['الكمية', 'الموديل', 'متاح', 'تم البيع', 'سعر التكلفة', 'السعر القطاعي', 'سعر الجملة', 'الإجمالي', 'الملاحظات']
     );
     assert.equal(allCols.reduce((s, c) => s + c.widthPercent, 0), 100);
-    assert.ok(allCols.find((c) => c.key === 'notes').widthPercent >= 25);
+    assert.ok(allCols.find((c) => c.key === 'notes').widthPercent >= 20);
 
     const noQtyCols = getModelReportColumns({ showQuantity: false, showPrice: true });
     assert.deepEqual(
       noQtyCols.map((c) => c.header),
-      ['الموديل', 'متاح', 'تم البيع', 'السعر', 'سعر التكلفة', 'الإجمالي', 'ملاحظات']
+      ['الموديل', 'متاح', 'تم البيع', 'سعر التكلفة', 'السعر القطاعي', 'سعر الجملة', 'الإجمالي', 'الملاحظات']
     );
-    assert.equal(noQtyCols.reduce((s, c) => s + c.widthPercent, 0), 100);
+    assert.ok(Math.abs(noQtyCols.reduce((s, c) => s + c.widthPercent, 0) - 100) < 0.01);
 
     const noPriceCols = getModelReportColumns({ showQuantity: true, showPrice: false });
     assert.deepEqual(
       noPriceCols.map((c) => c.header),
-      ['الكمية', 'الموديل', 'متاح', 'تم البيع', 'سعر التكلفة', 'الإجمالي', 'ملاحظات']
+      ['الكمية', 'الموديل', 'متاح', 'تم البيع', 'سعر التكلفة', 'سعر الجملة', 'الإجمالي', 'الملاحظات']
     );
-    assert.equal(noPriceCols.reduce((s, c) => s + c.widthPercent, 0), 100);
+    assert.ok(Math.abs(noPriceCols.reduce((s, c) => s + c.widthPercent, 0) - 100) < 0.01);
     assert.ok(noPriceCols.some((c) => c.key === 'total'), 'الإجمالي must stay visible when السعر is hidden');
 
     const sampleRows = Array.from({ length: 50 }, (_, i) => ({
@@ -581,9 +581,9 @@ test('MSS Model Reports & Quantity Printing Suite (Isolated)', async (t) => {
     }));
 
     // Compact widths & 1,000+ formatting check
-    assert.equal(allCols.find((c) => c.key === 'quantity').widthPercent, 6);
-    assert.equal(allCols.find((c) => c.key === 'available').widthPercent, 6);
-    assert.equal(allCols.find((c) => c.key === 'sold').widthPercent, 6.5);
+    assert.equal(allCols.find((c) => c.key === 'quantity').widthPercent, 5.5);
+    assert.equal(allCols.find((c) => c.key === 'available').widthPercent, 5.5);
+    assert.equal(allCols.find((c) => c.key === 'sold').widthPercent, 6);
     assert.equal(formatCellDisplayValue(sampleRows[0], 'quantity'), '1,000');
 
     // Empty Notes cell data check
