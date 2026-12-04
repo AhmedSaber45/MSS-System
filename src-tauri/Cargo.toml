@@ -1,6 +1,6 @@
 [package]
 name = "shop-management-system"
-version = "1.1.9"
+version = "1.1.10"
 description = "MSS System desktop application backend"
 authors = ["Ahmed Saber"]
 edition = "2021"
