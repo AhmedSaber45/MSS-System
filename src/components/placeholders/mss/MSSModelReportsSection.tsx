@@ -164,9 +164,9 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
                         border: '1px solid #6b7280',
                         textAlign,
                         verticalAlign: 'middle',
-                        whiteSpace: 'normal',
-                        overflowWrap: 'break-word',
-                        wordBreak: 'break-word',
+                        whiteSpace: col.key === 'model' ? 'nowrap' : 'normal',
+                        overflowWrap: col.key === 'model' ? 'normal' : 'break-word',
+                        wordBreak: col.key === 'model' ? 'normal' : 'break-word',
                         fontVariantNumeric:
                           col.key === 'quantity' ||
                           col.key === 'available' ||
@@ -190,7 +190,7 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
                         row.display_spec_parts &&
                         row.display_spec_parts.length > 0 &&
                         row.base_display_name ? (
-                        <span dir="ltr" style={{ unicodeBidi: 'isolate', display: 'inline-block' }}>
+                        <span dir="ltr" style={{ unicodeBidi: 'isolate', display: 'inline-block', whiteSpace: 'nowrap' }}>
                           {row.base_display_name} (
                           {row.display_spec_parts.map((part, idx) => (
                             <React.Fragment key={idx}>
@@ -454,6 +454,8 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
         pages,
         columns: activeColumns,
         branch: selectedBranch,
+        columnSettings,
+        wholesaleDiscount,
         onProgress: (curr, total) => setExportProgress({ type: 'pdf', current: curr, total }),
       });
       showNotification({
@@ -909,6 +911,8 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
             id={`mss-model-report-export-page-${pageIdx}`}
             rows={pageRows}
             columns={activeColumns}
+            columnSettings={columnSettings}
+            wholesaleDiscount={wholesaleDiscount}
             totals={reportData.totals}
             showSummaryRow={pageIdx === pages.length - 1}
             fixedDimensions

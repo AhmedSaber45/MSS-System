@@ -314,7 +314,7 @@ export function getModelReportColumns(
     {
       key: 'notes',
       header: 'الملاحظات',
-      baseWidth: 18,
+      baseWidth: 10,
       align: 'right',
       visible: showNotes,
     },
@@ -929,6 +929,16 @@ export function renderModelReportPageToCanvas(
         ctx.restore();
       } else if (text) {
         ctx.fillStyle = '#111827';
+        const baseFont = '500 13px "Cairo", "Segoe UI", Arial, sans-serif';
+        ctx.font = baseFont;
+        if (col.key === 'model' && typeof ctx.measureText === 'function') {
+          const maxTextW = Math.max(40, colW - 16);
+          let fontSize = 13;
+          while (fontSize > 9 && ctx.measureText(text).width > maxTextW) {
+            fontSize -= 0.5;
+            ctx.font = `600 ${fontSize}px "Cairo", "Segoe UI", Arial, sans-serif`;
+          }
+        }
         if (col.align === 'right') {
           ctx.textAlign = 'right';
           ctx.fillText(text, colX + colW - 8, y + rowH / 2);
@@ -939,6 +949,7 @@ export function renderModelReportPageToCanvas(
           ctx.textAlign = 'center';
           ctx.fillText(text, colX + colW / 2, y + rowH / 2);
         }
+        ctx.font = baseFont;
       }
       rowCursorRight = colX;
     }
@@ -959,6 +970,7 @@ async function capturePageDataUrl(
   const isNodeEnv =
     typeof process !== 'undefined' &&
     Boolean(process.versions?.node) &&
+    !(process.versions as any)?.electron &&
     !(globalThis as any).__FORCE_BROWSER_IMAGE_CAPTURE__;
 
   if (!isNodeEnv && typeof document !== 'undefined') {
@@ -1050,9 +1062,11 @@ export async function exportModelReportAsPdf(params: {
   pages: ModelReportRow[][];
   columns: ModelReportColumnDef[];
   branch: string;
+  columnSettings?: Partial<ModelReportColumnSettingsMap>;
+  wholesaleDiscount?: number;
   onProgress?: (current: number, total: number) => void;
 }): Promise<{ filename: string; pageCount: number; buffer: Uint8Array; folderPath?: string }> {
-  const { pages, columns, branch, onProgress } = params;
+  const { pages, columns, branch, columnSettings, wholesaleDiscount = 0, onProgress } = params;
   if (!pages || pages.length === 0) {
     throw new Error('لا توجد بيانات لتصديرها كملف PDF.');
   }
@@ -1074,7 +1088,13 @@ export async function exportModelReportAsPdf(params: {
 
   for (let p = 0; p < totalPages; p++) {
     onProgress?.(p + 1, totalPages);
-    const pageDataUrl = await capturePageDataUrl(p, pages[p], columns);
+    const pageDataUrl = await capturePageDataUrl(
+      p,
+      pages[p],
+      columns,
+      columnSettings,
+      wholesaleDiscount
+    );
 
     if (p > 0) {
       pdf.addPage([MODEL_REPORT_PAGE_WIDTH, MODEL_REPORT_PAGE_HEIGHT], 'landscape');
@@ -1174,7 +1194,11 @@ export function buildModelReportPrintHtml(params: {
                 col.key === 'notes'
                   ? '<div style="width:92%;margin:0 auto;border-bottom:1.5px dotted #4b5563;height:14px;"></div>'
                   : escapeHtml(val);
-              return `<td ${extraDir} style="background:${bg};color:#111827;font-size:12px;line-height:1.35;font-weight:${fontWeight};padding:5px 8px;border:1px solid #6b7280;text-align:${textAlign};vertical-align:middle;min-height:30px;white-space:normal;overflow-wrap:break-word;word-break:break-word;">${cellInner}</td>`;
+              const wrapStyle =
+                col.key === 'model'
+                  ? 'white-space:nowrap;'
+                  : 'white-space:normal;overflow-wrap:break-word;word-break:break-word;';
+              return `<td ${extraDir} style="background:${bg};color:#111827;font-size:12px;line-height:1.35;font-weight:${fontWeight};padding:5px 8px;border:1px solid #6b7280;text-align:${textAlign};vertical-align:middle;min-height:30px;${wrapStyle}">${cellInner}</td>`;
             })
             .join('');
           return `<tr style="background:${bg};page-break-inside:avoid;break-inside:avoid;">${cells}</tr>`;

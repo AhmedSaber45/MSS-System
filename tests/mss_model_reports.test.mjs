@@ -550,8 +550,8 @@ test('MSS Model Reports & Quantity Printing Suite (Isolated)', async (t) => {
       allCols.map((c) => c.header),
       ['الكمية', 'الموديل', 'متاح', 'تم البيع', 'سعر التكلفة', 'السعر القطاعي', 'سعر الجملة', 'الإجمالي', 'الملاحظات']
     );
-    assert.equal(allCols.reduce((s, c) => s + c.widthPercent, 0), 100);
-    assert.ok(allCols.find((c) => c.key === 'notes').widthPercent >= 15);
+    assert.equal(Math.round(allCols.reduce((s, c) => s + c.widthPercent, 0) * 10) / 10, 100);
+    assert.ok(allCols.find((c) => c.key === 'notes').widthPercent >= 8);
 
     const noQtyCols = getModelReportColumns({ showQuantity: false, showPrice: true });
     assert.deepEqual(
@@ -581,9 +581,9 @@ test('MSS Model Reports & Quantity Printing Suite (Isolated)', async (t) => {
     }));
 
     // Compact widths & 1,000+ formatting check
-    assert.equal(allCols.find((c) => c.key === 'quantity').widthPercent, 5.5);
-    assert.equal(allCols.find((c) => c.key === 'available').widthPercent, 5.5);
-    assert.equal(allCols.find((c) => c.key === 'sold').widthPercent, 6);
+    assert.ok(allCols.find((c) => c.key === 'quantity').widthPercent <= 7);
+    assert.ok(allCols.find((c) => c.key === 'available').widthPercent <= 7);
+    assert.ok(allCols.find((c) => c.key === 'sold').widthPercent <= 7.5);
     assert.equal(formatCellDisplayValue(sampleRows[0], 'quantity'), '1,000');
 
     // Empty Notes cell data check

@@ -10,6 +10,7 @@ import {
   formatCellDisplayValue,
   formatSummaryCellValue,
   buildModelReportPrintHtml,
+  renderModelReportPageToCanvas,
 } from '../src/services/mssModelReportService.ts';
 
 describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', () => {
@@ -184,7 +185,7 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
   it('17. Notes column is narrowed to prioritize Model and can be hidden completely', () => {
     const cols = getModelReportColumns({ columns: getDefaultColumnSettings(), showNotes: true });
     const notesCol = cols.find(c => c.key === 'notes');
-    assert.ok(notesCol && notesCol.widthPercent >= 16 && notesCol.widthPercent <= 20);
+    assert.ok(notesCol && notesCol.widthPercent >= 8 && notesCol.widthPercent <= 14, `Expected narrowed notes width 8-14%, got ${notesCol?.widthPercent}`);
 
     const noNotesCols = getModelReportColumns({ columns: getDefaultColumnSettings(), showNotes: false });
     assert.equal(noNotesCols.some(c => c.key === 'notes'), false);
@@ -257,5 +258,80 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
     const merged = loadModelReportPreferences(mockStorage);
     assert.deepEqual(merged.available, { visible: true, dataMode: 'data' });
     assert.deepEqual(merged.cost_price, { visible: true, dataMode: 'blank' });
+  });
+
+  it('21. Exact reproduction: blank columns stay blank, hidden columns are absent, and 500 EGP wholesale discount applies', () => {
+    const columnSettings = {
+      quantity: { visible: true, dataMode: 'data' },
+      available: { visible: true, dataMode: 'blank' },
+      sold: { visible: true, dataMode: 'blank' },
+      cost_price: { visible: true, dataMode: 'blank' },
+      price: { visible: true, dataMode: 'blank' },
+      wholesale_price: { visible: true, dataMode: 'blank' },
+      total: { visible: true, dataMode: 'blank' },
+    };
+
+    const cols = getModelReportColumns({ columns: columnSettings, showNotes: true });
+    const row = {
+      group_key: 'g1',
+      model_id: 'm1',
+      base_model: 'DELL 5410',
+      display_name: 'DELL 5410 (Core i5, 11th, 16, 256 SSD, Intel, 14.1)',
+      total_quantity: 5,
+      available_quantity: 3,
+      sold_quantity: 2,
+      cost_price: 9750,
+      selling_price: 12500,
+      total_revenue: 25000,
+    };
+
+    for (const key of ['available', 'sold', 'cost_price', 'price', 'wholesale_price', 'total']) {
+      assert.equal(formatCellDisplayValue(row, key, columnSettings, 500), '');
+    }
+    assert.equal(formatCellDisplayValue(row, 'quantity', columnSettings, 500), '5');
+
+    const drawnTexts = [];
+    const mockCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textBaseline: '',
+      textAlign: '',
+      fillRect() {},
+      strokeRect() {},
+      save() {},
+      restore() {},
+      setLineDash() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      stroke() {},
+      fillText(text) {
+        drawnTexts.push(String(text));
+      },
+    };
+    const mockCanvas = { width: 0, height: 0, getContext: () => mockCtx };
+
+    renderModelReportPageToCanvas([row], cols, mockCanvas, columnSettings, 500);
+    assert.ok(drawnTexts.includes('5'));
+    assert.ok(drawnTexts.includes(row.display_name));
+    assert.ok(!drawnTexts.some(t => t.includes('EGP') || t === '3' || t === '2'));
+
+    const hiddenSettings = {
+      ...columnSettings,
+      cost_price: { visible: false, dataMode: 'data' },
+      sold: { visible: false, dataMode: 'data' },
+      wholesale_price: { visible: true, dataMode: 'data' },
+    };
+    const hiddenCols = getModelReportColumns({ columns: hiddenSettings, showNotes: true });
+    assert.ok(!hiddenCols.some(c => c.key === 'cost_price' || c.key === 'sold'));
+
+    const drawnTexts2 = [];
+    mockCtx.fillText = text => drawnTexts2.push(String(text));
+    renderModelReportPageToCanvas([row], hiddenCols, mockCanvas, hiddenSettings, 500);
+    assert.ok(!drawnTexts2.includes('سعر التكلفة'));
+    assert.ok(!drawnTexts2.includes('تم البيع'));
+    assert.ok(drawnTexts2.some(t => t.includes('12,000')));
   });
 });
