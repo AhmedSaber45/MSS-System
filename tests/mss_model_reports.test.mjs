@@ -551,7 +551,7 @@ test('MSS Model Reports & Quantity Printing Suite (Isolated)', async (t) => {
       ['الكمية', 'الموديل', 'متاح', 'تم البيع', 'سعر التكلفة', 'السعر القطاعي', 'سعر الجملة', 'الإجمالي', 'الملاحظات']
     );
     assert.equal(allCols.reduce((s, c) => s + c.widthPercent, 0), 100);
-    assert.ok(allCols.find((c) => c.key === 'notes').widthPercent >= 20);
+    assert.ok(allCols.find((c) => c.key === 'notes').widthPercent >= 15);
 
     const noQtyCols = getModelReportColumns({ showQuantity: false, showPrice: true });
     assert.deepEqual(

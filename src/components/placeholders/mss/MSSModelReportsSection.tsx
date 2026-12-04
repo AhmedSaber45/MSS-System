@@ -20,6 +20,7 @@ import {
   getDefaultColumnSettings,
   loadModelReportPreferences,
   loadModelReportWholesaleDiscount,
+  loadModelReportShowNotes,
   saveModelReportPreferences,
   paginateModelReportRows,
   formatCellDisplayValue,
@@ -189,17 +190,17 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
                         row.display_spec_parts &&
                         row.display_spec_parts.length > 0 &&
                         row.base_display_name ? (
-                        <span>
+                        <span dir="ltr" style={{ unicodeBidi: 'isolate', display: 'inline-block' }}>
                           {row.base_display_name} (
                           {row.display_spec_parts.map((part, idx) => (
                             <React.Fragment key={idx}>
-                              {idx > 0 && ' — '}
+                              {idx > 0 && ', '}
                               {part.isDiff ? (
-                                <span style={{ color: '#dc2626', fontWeight: 700 }}>
+                                <bdi style={{ color: '#dc2626', fontWeight: 700 }}>
                                   {part.text}
-                                </span>
+                                </bdi>
                               ) : (
-                                part.text
+                                <bdi>{part.text}</bdi>
                               )}
                             </React.Fragment>
                           ))}
@@ -283,6 +284,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
   const [columnSettings, setColumnSettings] = useState<ModelReportColumnSettingsMap>(() =>
     loadModelReportPreferences()
   );
+  const [showNotes, setShowNotes] = useState<boolean>(() => loadModelReportShowNotes());
   const [wholesaleDiscount, setWholesaleDiscount] = useState<number>(() =>
     loadModelReportWholesaleDiscount()
   );
@@ -358,9 +360,17 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
     });
   }, [models, devices, invoices, stores, selectedBranch]);
 
+  const toggleNotesVisibility = () => {
+    setShowNotes(prev => {
+      const next = !prev;
+      saveModelReportPreferences(columnSettings, undefined, wholesaleDiscount, next);
+      return next;
+    });
+  };
+
   const activeColumns = useMemo(() => {
-    return getModelReportColumns({ columns: columnSettings });
-  }, [columnSettings]);
+    return getModelReportColumns({ columns: columnSettings, showNotes });
+  }, [columnSettings, showNotes]);
 
   // Measure actual rendered row heights in an offscreen table with identical A4 width & styles
   const measureBodyRef = useRef<HTMLTableSectionElement | null>(null);
@@ -401,10 +411,15 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
     setIsExportingImages(true);
     setExportProgress({ type: 'png', current: 1, total: pages.length });
     try {
+      await new Promise<void>(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
       const res = await exportModelReportAsImages({
         pages,
         columns: activeColumns,
         branch: selectedBranch,
+        columnSettings,
+        wholesaleDiscount,
         onProgress: (curr, total) => setExportProgress({ type: 'png', current: curr, total }),
       });
       showNotification({
@@ -432,6 +447,9 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
     setIsExportingPdf(true);
     setExportProgress({ type: 'pdf', current: 1, total: pages.length });
     try {
+      await new Promise<void>(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
       const res = await exportModelReportAsPdf({
         pages,
         columns: activeColumns,
@@ -657,6 +675,20 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                     </div>
                   );
                 })}
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-slate-200 bg-slate-50/50">
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={showNotes}
+                      onChange={toggleNotesVisibility}
+                      className="w-3.5 h-3.5 text-slate-900 rounded border-slate-300 focus:ring-slate-500 cursor-pointer"
+                    />
+                    <span className="text-xs font-bold text-slate-900">الملاحظات</span>
+                  </label>
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    {showNotes ? 'ظاهر' : 'مخفي'}
+                  </span>
+                </div>
               </div>
             </div>
           </div>

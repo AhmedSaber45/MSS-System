@@ -24,7 +24,7 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
       invoices: [],
     });
     assert.equal(data.rows.length, 1);
-    assert.equal(data.rows[0].display_name, 'Dell Latitude 5420 (Core i5 — 16 — 512 SSD)');
+    assert.equal(data.rows[0].display_name, 'Dell Latitude 5420 (Core i5, 11th, 16, 512 SSD, Intel Iris Xe, 14.1)');
     assert.equal(data.rows[0].display_spec_parts.every(p => p.isDiff === false), true);
   });
 
@@ -42,7 +42,7 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
     });
     assert.equal(data.rows.length, 2);
     const names = data.rows.map(r => r.display_name).sort();
-    assert.deepEqual(names, ['HP 840 G8 (Core i3)', 'HP 840 G8 (Core i5)']);
+    assert.deepEqual(names, ['HP 840 G8 (Core i3, 11th, Intel Iris Xe, 14.1)', 'HP 840 G8 (Core i5, 11th, Intel Iris Xe, 14.1)']);
   });
 
   it('3. Identical base models with different screen sizes display only differing screen size', () => {
@@ -58,10 +58,10 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
       invoices: [],
     });
     const names = data.rows.map(r => r.display_name).sort();
-    assert.deepEqual(names, ['Dell Latitude 5420 (Core i5 — 14.1")', 'Dell Latitude 5420 (Core i5 — 15.6")']);
+    assert.deepEqual(names, ['Dell Latitude 5420 (Core i5, 11th, Intel Iris Xe, 14.1)', 'Dell Latitude 5420 (Core i5, 11th, Intel Iris Xe, 15.6 inch)']);
     const row14 = data.rows.find(r => r.display_name.includes('14.1'));
     assert.equal(row14.display_spec_parts.find(p => p.text === 'Core i5').isDiff, false);
-    assert.equal(row14.display_spec_parts.find(p => p.text === '14.1"').isDiff, true);
+    assert.equal(row14.display_spec_parts.find(p => p.text === '14.1').isDiff, true);
   });
 
   it('4. Multiple differing specs are displayed without repeating identical specs', () => {
@@ -78,8 +78,8 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
     });
     const names = data.rows.map(r => r.display_name).sort();
     assert.deepEqual(names, [
-      'Lenovo ThinkPad T14 (Core i5 — NVIDIA MX450)',
-      'Lenovo ThinkPad T14 (Core i7 — Intel Iris Xe)',
+      'Lenovo ThinkPad T14 (Core i5, 11th, NVIDIA MX450, 14.1)',
+      'Lenovo ThinkPad T14 (Core i7, 11th, Intel Iris Xe, 14.1)',
     ]);
   });
 
@@ -96,7 +96,7 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
     });
     assert.equal(data.rows.length, 2);
     const names = data.rows.map(r => r.display_name).sort();
-    assert.deepEqual(names, ['Lenovo X1 Carbon (Core i7 — Touch)', 'Lenovo X1 Carbon (Core i7)']);
+    assert.deepEqual(names, ['Lenovo X1 Carbon (Core i7, 11th)', 'Lenovo X1 Carbon (Core i7, 11th, Touch)']);
   });
 
   it('6. Different base models are never merged', () => {
@@ -181,10 +181,16 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
     assert.equal(html.includes('تم البيع'), false);
   });
 
-  it('17. Notes column is slightly narrowed while retaining handwriting space', () => {
-    const cols = getModelReportColumns({ columns: getDefaultColumnSettings() });
+  it('17. Notes column is narrowed to prioritize Model and can be hidden completely', () => {
+    const cols = getModelReportColumns({ columns: getDefaultColumnSettings(), showNotes: true });
     const notesCol = cols.find(c => c.key === 'notes');
-    assert.ok(notesCol && notesCol.widthPercent >= 20 && notesCol.widthPercent <= 26);
+    assert.ok(notesCol && notesCol.widthPercent >= 16 && notesCol.widthPercent <= 20);
+
+    const noNotesCols = getModelReportColumns({ columns: getDefaultColumnSettings(), showNotes: false });
+    assert.equal(noNotesCols.some(c => c.key === 'notes'), false);
+    const modelColWithNotes = cols.find(c => c.key === 'model');
+    const modelColWithoutNotes = noNotesCols.find(c => c.key === 'model');
+    assert.ok(modelColWithoutNotes.widthPercent > modelColWithNotes.widthPercent);
   });
 
   it('20. Wholesale price calculation, validation, and non-negative guard', () => {

@@ -50,6 +50,7 @@ export interface ModelReportStoredPreferences {
   version: 1;
   columns: ModelReportColumnSettingsMap;
   wholesaleDiscount?: number;
+  showNotes?: boolean;
 }
 
 export function getDefaultColumnSettings(): ModelReportColumnSettingsMap {
@@ -139,13 +140,34 @@ export function loadModelReportWholesaleDiscount(
   }
 }
 
+export function loadModelReportShowNotes(
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean {
+  const targetStorage =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage
+        : null;
+  if (!targetStorage) return true;
+  try {
+    const raw = targetStorage.getItem(MODEL_REPORT_PREFERENCES_STORAGE_KEY);
+    if (!raw) return true;
+    const parsed = JSON.parse(raw);
+    return typeof parsed?.showNotes === 'boolean' ? parsed.showNotes : true;
+  } catch {
+    return true;
+  }
+}
+
 /**
- * Persists column preferences (and optional wholesale discount) to localStorage immediately.
+ * Persists column preferences (and optional wholesale discount / showNotes) to localStorage immediately.
  */
 export function saveModelReportPreferences(
   columns: ModelReportColumnSettingsMap,
   storage?: Pick<Storage, 'setItem' | 'getItem'> | null,
-  wholesaleDiscount?: number
+  wholesaleDiscount?: number,
+  showNotes?: boolean
 ): void {
   const targetStorage =
     storage !== undefined
@@ -161,6 +183,10 @@ export function saveModelReportPreferences(
     if (discountToSave === undefined && 'getItem' in targetStorage && typeof targetStorage.getItem === 'function') {
       discountToSave = loadModelReportWholesaleDiscount(targetStorage);
     }
+    let showNotesToSave = showNotes;
+    if (showNotesToSave === undefined && 'getItem' in targetStorage && typeof targetStorage.getItem === 'function') {
+      showNotesToSave = loadModelReportShowNotes(targetStorage);
+    }
     const payload: ModelReportStoredPreferences = {
       version: 1,
       columns,
@@ -168,6 +194,7 @@ export function saveModelReportPreferences(
         typeof discountToSave === 'number' && Number.isFinite(discountToSave) && discountToSave >= 0
           ? roundMoney(discountToSave)
           : 0,
+      showNotes: typeof showNotesToSave === 'boolean' ? showNotesToSave : true,
     };
     targetStorage.setItem(MODEL_REPORT_PREFERENCES_STORAGE_KEY, JSON.stringify(payload));
   } catch {
@@ -182,12 +209,14 @@ export function saveModelReportPreferences(
  */
 export function getModelReportColumns(
   options:
-    | { columns: Partial<ModelReportColumnSettingsMap> }
-    | { showQuantity?: boolean; showPrice?: boolean }
+    | { columns: Partial<ModelReportColumnSettingsMap>; showNotes?: boolean }
+    | { showQuantity?: boolean; showPrice?: boolean; showNotes?: boolean }
     | Partial<ModelReportColumnSettingsMap>
 ): ModelReportColumnDef[] {
   const defaults = getDefaultColumnSettings();
   let settings: ModelReportColumnSettingsMap;
+  const showNotes =
+    'showNotes' in options && typeof options.showNotes === 'boolean' ? options.showNotes : true;
 
   if ('columns' in options && options.columns) {
     settings = {
@@ -236,7 +265,7 @@ export function getModelReportColumns(
     {
       key: 'model',
       header: 'الموديل',
-      baseWidth: 26,
+      baseWidth: showNotes ? 31 : 45,
       align: 'right',
       visible: true,
     },
@@ -285,9 +314,9 @@ export function getModelReportColumns(
     {
       key: 'notes',
       header: 'الملاحظات',
-      baseWidth: 23,
+      baseWidth: 18,
       align: 'right',
-      visible: true,
+      visible: showNotes,
     },
   ];
 
@@ -591,7 +620,7 @@ export function buildModelReportData(params: {
     const baseDisplay = formatBrandAndModel(entry.brand, entry.model_name);
     const cleanBase = baseDisplay === '---' ? entry.model_name || 'موديل غير محدد' : baseDisplay;
     const specParts = specPartsMap.get(entry.variant_key) || [];
-    const specSuffix = specParts.map(p => p.text).join(' — ');
+    const specSuffix = specParts.map(p => p.text).join(', ');
     const displayName = specSuffix ? `${cleanBase} (${specSuffix})` : cleanBase;
 
     rows.push({
@@ -807,7 +836,8 @@ export function renderModelReportPageToCanvas(
   pageRows: ModelReportRow[],
   columns: ModelReportColumnDef[],
   canvasOverride?: any,
-  columnSettings?: Partial<ModelReportColumnSettingsMap>
+  columnSettings?: Partial<ModelReportColumnSettingsMap>,
+  wholesaleDiscount: number = 0
 ): any {
   const width = MODEL_REPORT_PAGE_WIDTH;
   const height = MODEL_REPORT_PAGE_HEIGHT;
@@ -883,7 +913,7 @@ export function renderModelReportPageToCanvas(
       ctx.lineWidth = 1;
       ctx.strokeRect(colX, y, colW, rowH);
 
-      const text = formatCellDisplayValue(row, col.key, columnSettings);
+      const text = formatCellDisplayValue(row, col.key, columnSettings, wholesaleDiscount);
       if (col.key === 'notes') {
         // Draw subtle dotted writing guide across 92% of Notes cell width
         const guideMargin = colW * 0.04;
@@ -922,7 +952,9 @@ export function renderModelReportPageToCanvas(
 async function capturePageDataUrl(
   pageIndex: number,
   pageRows: ModelReportRow[],
-  columns: ModelReportColumnDef[]
+  columns: ModelReportColumnDef[],
+  columnSettings?: Partial<ModelReportColumnSettingsMap>,
+  wholesaleDiscount: number = 0
 ): Promise<string> {
   const isNodeEnv =
     typeof process !== 'undefined' &&
@@ -945,7 +977,13 @@ async function capturePageDataUrl(
     }
   }
 
-  const canvas = renderModelReportPageToCanvas(pageRows, columns);
+  const canvas = renderModelReportPageToCanvas(
+    pageRows,
+    columns,
+    undefined,
+    columnSettings,
+    wholesaleDiscount
+  );
   return canvas.toDataURL('image/png', 1.0);
 }
 
@@ -953,9 +991,11 @@ export async function exportModelReportAsImages(params: {
   pages: ModelReportRow[][];
   columns: ModelReportColumnDef[];
   branch: string;
+  columnSettings?: Partial<ModelReportColumnSettingsMap>;
+  wholesaleDiscount?: number;
   onProgress?: (current: number, total: number) => void;
 }): Promise<{ filenames: string[]; totalPages: number; folderPath?: string }> {
-  const { pages, columns, branch, onProgress } = params;
+  const { pages, columns, branch, columnSettings, wholesaleDiscount = 0, onProgress } = params;
   if (!pages || pages.length === 0) {
     throw new Error('لا توجد بيانات لتصديرها كصورة.');
   }
@@ -973,7 +1013,13 @@ export async function exportModelReportAsImages(params: {
 
   for (let p = 0; p < totalPages; p++) {
     onProgress?.(p + 1, totalPages);
-    const dataUrl = await capturePageDataUrl(p, pages[p], columns);
+    const dataUrl = await capturePageDataUrl(
+      p,
+      pages[p],
+      columns,
+      columnSettings,
+      wholesaleDiscount
+    );
     const filename = formatModelReportFilename(branch, 'png', p + 1, totalPages);
 
     const saveRes = await exportStorageService.saveExportedFile({
@@ -1114,11 +1160,11 @@ export function buildModelReportPrintHtml(params: {
                 const partsHtml = row.display_spec_parts
                   .map(p =>
                     p.isDiff
-                      ? `<span style="color: #dc2626; font-weight: 700;">${escapeHtml(p.text)}</span>`
-                      : escapeHtml(p.text)
+                      ? `<bdi style="color: #dc2626; font-weight: 700;">${escapeHtml(p.text)}</bdi>`
+                      : `<bdi>${escapeHtml(p.text)}</bdi>`
                   )
-                  .join(' — ');
-                return `<td style="background-color: ${bg}; color: #000000; font-size: 12px; font-weight: 600; padding: 5px 6px; border: 1px solid #374151; text-align: ${col.align}; vertical-align: middle; line-height: 1.35; word-break: break-word;">${escapeHtml(row.base_display_name)} (${partsHtml})</td>`;
+                  .join(', ');
+                return `<td style="background-color: ${bg}; color: #000000; font-size: 12px; font-weight: 600; padding: 5px 6px; border: 1px solid #374151; text-align: ${col.align}; vertical-align: middle; line-height: 1.35; white-space: nowrap;"><span dir="ltr" style="unicode-bidi: isolate; display: inline-block;">${escapeHtml(row.base_display_name)} (${partsHtml})</span></td>`;
               }
               const val = formatCellDisplayValue(row, col.key, columnSettings, wholesaleDiscount);
               const textAlign = col.align === 'right' ? 'right' : col.align === 'left' ? 'left' : 'center';

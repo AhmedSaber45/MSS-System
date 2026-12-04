@@ -47,7 +47,7 @@ export function extractProcessorClass(processor?: string | null, specifications?
 }
 
 /**
- * Normalizes processor generation (e.g., "11TH", "11th Gen", "الجيل 11" -> "11th Gen").
+ * Normalizes processor generation without the "Gen" suffix (e.g., "11TH", "11th Gen", "الجيل 11" -> "11th").
  */
 export function extractProcessorGen(processor?: string | null, specifications?: string | null): string {
   const combined = [cleanRawSpec(processor), cleanRawSpec(specifications)].filter(Boolean).join(' ');
@@ -58,7 +58,7 @@ export function extractProcessorGen(processor?: string | null, specifications?: 
     const num = parseInt(genEn[1], 10);
     if (num >= 1 && num <= 20) {
       const suffix = num === 1 ? 'st' : num === 2 ? 'nd' : num === 3 ? 'rd' : 'th';
-      return `${num}${suffix} Gen`;
+      return `${num}${suffix}`;
     }
   }
 
@@ -67,7 +67,7 @@ export function extractProcessorGen(processor?: string | null, specifications?: 
     const num = parseInt(genAr[1], 10);
     if (num >= 1 && num <= 20) {
       const suffix = num === 1 ? 'st' : num === 2 ? 'nd' : num === 3 ? 'rd' : 'th';
-      return `${num}${suffix} Gen`;
+      return `${num}${suffix}`;
     }
   }
 
@@ -93,18 +93,20 @@ export function extractGpu(gpu?: string | null): string {
 }
 
 /**
- * Normalizes screen size (e.g., "15.6", "15.6 inch", "15.6 بوصة" -> '15.6"').
+ * Preserves the full display/screen specification as written (e.g., "13 ips تاتش" -> "13 ips تاتش").
  */
 export function extractScreenSize(screenSize?: string | null, specifications?: string | null): string {
   const raw = cleanRawSpec(screenSize);
-  const source = raw || cleanRawSpec(specifications);
-  if (!source) return '';
+  if (raw) return raw;
 
-  const match = source.match(/\b(1[0-9](?:\.\d{1,2})?)\s*(?:"|''|inch|inches|بوصة)?\b/i);
+  const specs = cleanRawSpec(specifications);
+  if (!specs) return '';
+
+  const match = specs.match(/\b(1[0-9](?:\.\d{1,2})?)\s*(?:"|''|inch|inches|بوصة)?\b/i);
   if (match) {
     return `${match[1]}"`;
   }
-  return raw;
+  return '';
 }
 
 /**
@@ -222,8 +224,14 @@ export function computeDistinguishingSpecParts(
     const v = variants[0];
     const parts: ModelReportSpecPart[] = [];
     if (v.specs.processorClass) parts.push({ text: v.specs.processorClass, isDiff: false });
+    if (v.specs.processorGen) parts.push({ text: v.specs.processorGen, isDiff: false });
     if (v.specs.ram) parts.push({ text: v.specs.ram, isDiff: false });
     if (v.specs.storage) parts.push({ text: v.specs.storage, isDiff: false });
+    if (v.specs.gpu) parts.push({ text: v.specs.gpu, isDiff: false });
+    if (v.specs.screenSize) parts.push({ text: v.specs.screenSize, isDiff: false });
+    for (const f of v.specs.features) {
+      parts.push({ text: f, isDiff: false });
+    }
     result.set(v.variantKey, parts);
     return result;
   }
@@ -259,9 +267,11 @@ export function computeDistinguishingSpecParts(
 
   for (const v of variants) {
     const parts: ModelReportSpecPart[] = [];
-    // Core specs: always displayed when available; highlighted if differing
     if (v.specs.processorClass) {
       parts.push({ text: v.specs.processorClass, isDiff: hasProcessorClassDiff });
+    }
+    if (v.specs.processorGen) {
+      parts.push({ text: v.specs.processorGen, isDiff: hasProcessorGenDiff });
     }
     if (v.specs.ram) {
       parts.push({ text: v.specs.ram, isDiff: hasRamDiff });
@@ -269,20 +279,14 @@ export function computeDistinguishingSpecParts(
     if (v.specs.storage) {
       parts.push({ text: v.specs.storage, isDiff: hasStorageDiff });
     }
-    // Additional specs: displayed only when distinguishing, and highlighted
-    if (hasProcessorGenDiff && v.specs.processorGen) {
-      parts.push({ text: v.specs.processorGen, isDiff: true });
+    if (v.specs.gpu) {
+      parts.push({ text: v.specs.gpu, isDiff: hasGpuDiff });
     }
-    if (hasGpuDiff && v.specs.gpu) {
-      parts.push({ text: v.specs.gpu, isDiff: true });
-    }
-    if (hasScreenDiff && v.specs.screenSize) {
-      parts.push({ text: v.specs.screenSize, isDiff: true });
+    if (v.specs.screenSize) {
+      parts.push({ text: v.specs.screenSize, isDiff: hasScreenDiff });
     }
     for (const f of v.specs.features) {
-      if (distinguishingFeatures.has(f)) {
-        parts.push({ text: f, isDiff: true });
-      }
+      parts.push({ text: f, isDiff: distinguishingFeatures.has(f) });
     }
     result.set(v.variantKey, parts);
   }
