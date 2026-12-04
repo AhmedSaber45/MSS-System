@@ -554,7 +554,7 @@ export const MSSDeviceCreationModal: React.FC<MSSDeviceCreationModalProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                سعر العرض للوحدة (EGP) <span className="text-rose-500">*</span>
+                سعر البيع  (EGP) <span className="text-rose-500">*</span>
               </label>
               <Input
                 type="number"
