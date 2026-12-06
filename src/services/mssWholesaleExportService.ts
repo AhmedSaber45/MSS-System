@@ -134,7 +134,8 @@ export function extractScreenDetails(screenSizeRaw?: string | null, specsRaw?: s
   else if (/VA/i.test(combined)) typeParts.push('VA');
   else if (/TN/i.test(combined)) typeParts.push('TN');
 
-  if (/Touch|لمس/i.test(combined)) typeParts.push('Touch');
+  if (/Touch|تاتش|لمس/i.test(combined)) typeParts.push('تاتش');
+  if (/Pen|Stylus|قلم/i.test(combined)) typeParts.push('قلم');
   if (/Anti-Glare|Matte|غير لامع/i.test(combined)) typeParts.push('Anti-Glare');
   if (/Liquid Retina/i.test(combined)) typeParts.push('Liquid Retina');
 
@@ -363,10 +364,16 @@ export function getWholesaleColumns(options: WholesaleExportOptions): WholesaleE
       align: 'center',
       getValue: (item: any) => {
         if (item._rawDevice?.model) {
-          return formatScreenSummary(item._rawDevice.model.screen_size, item._rawDevice.model.specifications);
+          const combinedSpecs = [item._rawDevice.model.specifications, item._rawDevice.notes]
+            .filter(Boolean)
+            .join(' ');
+          return formatScreenSummary(item._rawDevice.model.screen_size, combinedSpecs);
         }
         if (item._rawGroup?.model) {
-          return formatScreenSummary(item._rawGroup.model.screen_size, item._rawGroup.model.specifications);
+          const combinedSpecs = [item._rawGroup.model.specifications, item._rawGroup.notes]
+            .filter(Boolean)
+            .join(' ');
+          return formatScreenSummary(item._rawGroup.model.screen_size, combinedSpecs);
         }
         return cleanSpec(
           item['الشاشة'] ||

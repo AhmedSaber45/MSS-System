@@ -314,6 +314,7 @@ export const MSSDeviceReportsView: React.FC = () => {
   activeFilterSignatureRef.current = activeFilterSignature;
 
   const isFetchingRef = useRef<boolean>(false);
+  const fetchSeqRef = useRef<number>(0);
   const isInitialMountRef = useRef<boolean>(true);
 
   // =========================================================================
@@ -343,7 +344,7 @@ export const MSSDeviceReportsView: React.FC = () => {
   // Master data loader: queries all master inventory devices, catalog models, cross summaries, and sold report.
   // Entirely decoupled from active wholesale filters to guarantee zero re-fetch cycles when filters change.
   const loadAllData = useCallback(async () => {
-    if (isFetchingRef.current) return;
+    const requestSeq = ++fetchSeqRef.current;
     isFetchingRef.current = true;
     setIsLoading(true);
     try {
@@ -368,6 +369,8 @@ export const MSSDeviceReportsView: React.FC = () => {
         }),
       ]);
 
+      if (requestSeq !== fetchSeqRef.current) return;
+
       setAllDevices(devices || []);
       setAllInventoryDevices(fullDevices || []);
       setAllInvoices(invoicesList || []);
@@ -380,9 +383,11 @@ export const MSSDeviceReportsView: React.FC = () => {
         activeWholesaleFilterOptionsRef.current,
         devices || []
       );
+      if (requestSeq !== fetchSeqRef.current) return;
       setWholesaleData(previewRows || []);
       setLoadedFilterSignature(activeFilterSignatureRef.current);
     } catch (err: any) {
+      if (requestSeq !== fetchSeqRef.current) return;
       console.warn('Failed to load device reports data:', err);
       showNotification({
         type: 'error',
@@ -390,8 +395,10 @@ export const MSSDeviceReportsView: React.FC = () => {
         message: err.message || 'تعذر تحميل بيانات الأجهزة ومخزون الجملة',
       });
     } finally {
-      setIsLoading(false);
-      isFetchingRef.current = false;
+      if (requestSeq === fetchSeqRef.current) {
+        setIsLoading(false);
+        isFetchingRef.current = false;
+      }
     }
   }, [soldPeriod, soldCustomStart, soldCustomEnd, soldWarehouse, showNotification]);
 
@@ -399,6 +406,13 @@ export const MSSDeviceReportsView: React.FC = () => {
   useEffect(() => {
     loadAllData();
   }, [loadAllData]);
+
+  // Refresh live prices and inventory when switching to Model Reports tab
+  useEffect(() => {
+    if (activeTab === 'model-reports' && !isInitialMountRef.current) {
+      loadAllData();
+    }
+  }, [activeTab, loadAllData]);
 
   // Re-fetch sold report only when sold period or warehouse changes (after initial mount)
   useEffect(() => {

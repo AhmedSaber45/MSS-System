@@ -118,7 +118,7 @@ describe('AS System — Advanced Device Model Reports Enhancements (Isolated)', 
   it('7 & 8. Cost price uses weighted average and is independent of selling price & historical revenue', () => {
     const data = buildModelReportData({
       models: [
-        { id: 'm1', brand: 'HP', model_name: '840 G8', default_list_price: 15000, default_cost_price: 9000 },
+        { id: 'm1', brand: 'HP', model_name: '840 G8', default_list_price: 15000, default_cost_price: 0 },
       ],
       devices: [
         { id: 'd1', model_id: 'm1', status: 'AVAILABLE', quantity: 2, purchase_cost: 10000, list_price: 15000, stock_location: 'Main' },

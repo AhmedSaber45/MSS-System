@@ -607,14 +607,12 @@ export function buildModelReportData(params: {
       sellingPrice = roundMoney(entry.max_any_list_price);
     }
 
+    const modelDefaultCost = Number(catalogModel?.default_cost_price);
     let costPrice: number | null = null;
-    if (entry.cost_weight_qty > 0) {
+    if (Number.isFinite(modelDefaultCost) && modelDefaultCost > 0) {
+      costPrice = roundMoney(modelDefaultCost);
+    } else if (entry.cost_weight_qty > 0) {
       costPrice = roundMoney(entry.cost_weighted_sum / entry.cost_weight_qty);
-    } else {
-      const defaultCost = Number(catalogModel?.default_cost_price);
-      if (Number.isFinite(defaultCost) && defaultCost > 0) {
-        costPrice = roundMoney(defaultCost);
-      }
     }
 
     const baseDisplay = formatBrandAndModel(entry.brand, entry.model_name);
