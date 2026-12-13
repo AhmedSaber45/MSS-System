@@ -6,7 +6,7 @@ export const APP_VERSION = '1.2.3';
  * Kept independent from `APP_VERSION` so hotfixes can increment the updater version without changing
  * the user-visible version. Must always be strictly greater than the previous internal version.
  */
-export const TAURI_INTERNAL_VERSION = '1.2.3';
+export const TAURI_INTERNAL_VERSION = '1.2.4';
 
 export const APP_NAME = 'AS System';
 export const FULL_APP_VERSION = `${APP_NAME} v${APP_VERSION}`;

@@ -8,7 +8,7 @@ use db::{
     fetch_product_by_id, fetch_purchase_items, fetch_return_items, get_backups_dir, get_db_path,
     init_db, insert_product, insert_purchase, insert_return, insert_sale, list_all_backups,
     resolve_backup_source_path, restore_db_from_backup, search_products, update_product,
-    validate_destination_path, BackupInfo, DbState, DestinationResult, InventoryMovement, Invoice,
+    validate_destination_path, BackupInfo, DbState, InventoryMovement, Invoice,
     InvoiceItem, MultiBackupResult, NewProductInput, NewPurchaseInput, NewReturnInput,
     NewSaleInput, Product, Purchase, PurchaseItem, ReturnItemRecord, ReturnRecord,
     StockAdjustmentInput, UpdateProductInput,
