@@ -2595,14 +2595,46 @@ pub fn prune_backups(keep_count: usize) -> Result<(), String> {
     Ok(())
 }
 
-pub fn list_all_backups() -> Result<Vec<BackupInfo>, String> {
-    let backups_dir = get_backups_dir();
-    let entries = fs::read_dir(&backups_dir).map_err(|e| e.to_string())?;
+/// Resolve the authoritative list of directories to scan for Accessories backups.
+/// Uses configured `destinations` when non-empty; otherwise falls back to `default_dir`.
+pub fn resolve_backup_directories(destinations: Option<&[String]>, default_dir: &Path) -> Vec<PathBuf> {
+    let mut resolved: Vec<PathBuf> = Vec::new();
+    let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-    // Load manifest if available to match multi-destination information
-    let manifest_path = backups_dir.join("backups_manifest.json");
-    let manifest: Vec<MultiBackupResult> = if manifest_path.exists() {
-        fs::read_to_string(&manifest_path)
+    if let Some(custom_dirs) = destinations {
+        for raw in custom_dirs {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let pb = PathBuf::from(trimmed);
+            let key = fs::canonicalize(&pb)
+                .unwrap_or_else(|_| pb.clone())
+                .to_string_lossy()
+                .to_lowercase();
+            if seen_keys.insert(key) {
+                resolved.push(pb);
+            }
+        }
+    }
+
+    if resolved.is_empty() {
+        resolved.push(default_dir.to_path_buf());
+    }
+
+    resolved
+}
+
+/// Scan the given directories for Accessories backup `.db` files, deduplicating
+/// across multiple paths and skipping unavailable or inaccessible directories.
+pub fn list_backups_in_directories(dirs: &[PathBuf]) -> Vec<BackupInfo> {
+    let mut backups: Vec<BackupInfo> = Vec::new();
+    let mut seen_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut index_by_filename: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    let default_manifest_path = get_backups_dir().join("backups_manifest.json");
+    let default_manifest: Vec<MultiBackupResult> = if default_manifest_path.exists() {
+        fs::read_to_string(&default_manifest_path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
@@ -2610,81 +2642,138 @@ pub fn list_all_backups() -> Result<Vec<BackupInfo>, String> {
         Vec::new()
     };
 
-    let mut backups = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file() {
+    for dir in dirs {
+        let entries = match fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(_) => continue, // Gracefully skip unavailable/disconnected/inaccessible drives
+        };
+
+        let manifest_path = dir.join("backups_manifest.json");
+        let dir_manifest: Vec<MultiBackupResult> = if manifest_path.exists() {
+            fs::read_to_string(&manifest_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+
+            let canonical_key = fs::canonicalize(&path)
+                .unwrap_or_else(|_| path.clone())
+                .to_string_lossy()
+                .to_lowercase();
+            if !seen_paths.insert(canonical_key) {
+                continue;
+            }
+
             let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
             let is_backup_file = (fname.starts_with("accessories_backup_") || fname.starts_with("MSS_Backup_"))
                 && fname.ends_with(".db")
                 && !fname.starts_with(".staging_");
-            if is_backup_file {
-                let meta = entry.metadata().map_err(|e| e.to_string())?;
-                let size_bytes = meta.len();
-                let size_formatted = if size_bytes < 1024 {
-                    format!("{} B", size_bytes)
-                } else if size_bytes < 1024 * 1024 {
-                    format!("{:.1} KB", (size_bytes as f64) / 1024.0)
-                } else {
-                    format!("{:.2} MB", (size_bytes as f64) / (1024.0 * 1024.0))
-                };
-
-                let b_type = if fname.contains("_auto") || fname.contains("_scheduled") {
-                    "auto"
-                } else if fname.contains("_safeguard") {
-                    "safeguard"
-                } else {
-                    "manual"
-                };
-
-                let date_str = if let Ok(modified) = meta.modified() {
-                    let dt: chrono::DateTime<chrono::Local> = modified.into();
-                    dt.format("%Y-%m-%d %H:%M:%S").to_string()
-                } else {
-                    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
-                };
-
-                let matched_meta = manifest.iter().find(|m| m.filename == fname);
-                let (overall_stat, destinations, err_details, display_status) = if let Some(m) = matched_meta {
-                    let st = if m.overall_status == "success" {
-                        "سليم ومتحقق منه".to_string()
-                    } else if m.overall_status == "partial" {
-                        "نجاح جزئي".to_string()
-                    } else {
-                        "فشل".to_string()
-                    };
-                    (Some(m.overall_status.clone()), Some(m.destinations.clone()), m.error_details.clone(), st)
-                } else {
-                    let default_dest = DestinationResult {
-                        path: path.to_string_lossy().to_string(),
-                        status: "success".to_string(),
-                        file_path: Some(path.to_string_lossy().to_string()),
-                        size_bytes: Some(size_bytes),
-                        size_formatted: Some(size_formatted.clone()),
-                        error: None,
-                    };
-                    (Some("success".to_string()), Some(vec![default_dest]), None, "سليم ومتحقق منه".to_string())
-                };
-
-                backups.push(BackupInfo {
-                    id: fname.clone(),
-                    filename: fname,
-                    filepath: path.to_string_lossy().to_string(),
-                    size_bytes,
-                    size_formatted,
-                    backup_type: b_type.to_string(),
-                    date: date_str,
-                    status: display_status,
-                    overall_status: overall_stat,
-                    destinations,
-                    error_details: err_details,
-                });
+            if !is_backup_file {
+                continue;
             }
+
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let size_bytes = meta.len();
+            let size_formatted = if size_bytes < 1024 {
+                format!("{} B", size_bytes)
+            } else if size_bytes < 1024 * 1024 {
+                format!("{:.1} KB", (size_bytes as f64) / 1024.0)
+            } else {
+                format!("{:.2} MB", (size_bytes as f64) / (1024.0 * 1024.0))
+            };
+
+            let b_type = if fname.contains("_auto") || fname.contains("_scheduled") {
+                "auto"
+            } else if fname.contains("_safeguard") {
+                "safeguard"
+            } else {
+                "manual"
+            };
+
+            let date_str = if let Ok(modified) = meta.modified() {
+                let dt: chrono::DateTime<chrono::Local> = modified.into();
+                dt.format("%Y-%m-%d %H:%M:%S").to_string()
+            } else {
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+            };
+
+            let path_str = path.to_string_lossy().to_string();
+            let current_dest = DestinationResult {
+                path: dir.to_string_lossy().to_string(),
+                status: "success".to_string(),
+                file_path: Some(path_str.clone()),
+                size_bytes: Some(size_bytes),
+                size_formatted: Some(size_formatted.clone()),
+                error: None,
+            };
+
+            // If this filename was already discovered in another configured path, merge its location
+            if let Some(&existing_idx) = index_by_filename.get(&fname) {
+                let existing = &mut backups[existing_idx];
+                let dests = existing.destinations.get_or_insert_with(Vec::new);
+                let already_listed = dests.iter().any(|d| {
+                    d.file_path.as_deref() == Some(path_str.as_str())
+                });
+                if !already_listed {
+                    dests.push(current_dest);
+                }
+                continue;
+            }
+
+            let matched_meta = dir_manifest
+                .iter()
+                .find(|m| m.filename == fname)
+                .or_else(|| default_manifest.iter().find(|m| m.filename == fname));
+
+            let (overall_stat, destinations, err_details, display_status) = if let Some(m) = matched_meta {
+                let st = if m.overall_status == "success" {
+                    "سليم ومتحقق منه".to_string()
+                } else if m.overall_status == "partial" {
+                    "نجاح جزئي".to_string()
+                } else {
+                    "فشل".to_string()
+                };
+                (Some(m.overall_status.clone()), Some(m.destinations.clone()), m.error_details.clone(), st)
+            } else {
+                (Some("success".to_string()), Some(vec![current_dest]), None, "سليم ومتحقق منه".to_string())
+            };
+
+            let idx = backups.len();
+            index_by_filename.insert(fname.clone(), idx);
+            backups.push(BackupInfo {
+                id: fname.clone(),
+                filename: fname,
+                filepath: path_str,
+                size_bytes,
+                size_formatted,
+                backup_type: b_type.to_string(),
+                date: date_str,
+                status: display_status,
+                overall_status: overall_stat,
+                destinations,
+                error_details: err_details,
+            });
         }
     }
 
     backups.sort_by(|a, b| b.date.cmp(&a.date));
-    Ok(backups)
+    backups
+}
+
+pub fn list_all_backups(destinations: Option<Vec<String>>) -> Result<Vec<BackupInfo>, String> {
+    let dirs = resolve_backup_directories(destinations.as_deref(), &get_backups_dir());
+    Ok(list_backups_in_directories(&dirs))
 }
 
 pub fn resolve_backup_source_path(filename_or_path: &str) -> Result<PathBuf, String> {
@@ -2755,4 +2844,52 @@ pub fn export_backup_file(filename: &str, target_path: &str) -> Result<(), Strin
         .map_err(|e| format!("فشل تصدير النسخة الاحتياطية إلى المسار المحدد: {}", e))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod backup_path_tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_backup_directories_fallback_to_default() {
+        let default_dir = PathBuf::from("C:\\Default\\Backups");
+        assert_eq!(resolve_backup_directories(None, &default_dir), vec![default_dir.clone()]);
+        let empty: Vec<String> = vec!["   ".to_string(), "".to_string()];
+        assert_eq!(resolve_backup_directories(Some(&empty), &default_dir), vec![default_dir]);
+    }
+
+    #[test]
+    fn test_resolve_backup_directories_uses_custom_paths() {
+        let default_dir = PathBuf::from("C:\\Default\\Backups");
+        let custom = vec!["D:\\Custom1".to_string(), "E:\\Custom2".to_string(), "D:\\Custom1".to_string()];
+        let resolved = resolve_backup_directories(Some(&custom), &default_dir);
+        assert_eq!(
+            resolved,
+            vec![PathBuf::from("D:\\Custom1"), PathBuf::from("E:\\Custom2")]
+        );
+    }
+
+    #[test]
+    fn test_list_backups_in_directories_combines_deduplicates_and_skips_invalid() {
+        let base = std::env::temp_dir().join(format!("as_sys_backup_test_{}", std::process::id()));
+        let dir1 = base.join("dir1");
+        let dir2 = base.join("dir2");
+        let missing_dir = base.join("does_not_exist_drive_z");
+
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&dir1).unwrap();
+        fs::create_dir_all(&dir2).unwrap();
+
+        fs::write(dir1.join("accessories_backup_2026_01.db"), b"dummy1").unwrap();
+        fs::write(dir2.join("accessories_backup_2026_01.db"), b"dummy1").unwrap();
+        fs::write(dir2.join("accessories_backup_2026_02.db"), b"dummy2").unwrap();
+
+        let results = list_backups_in_directories(&[dir1.clone(), missing_dir, dir2.clone()]);
+        assert_eq!(results.len(), 2);
+
+        let shared = results.iter().find(|b| b.filename == "accessories_backup_2026_01.db").unwrap();
+        assert_eq!(shared.destinations.as_ref().unwrap().len(), 2);
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

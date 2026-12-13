@@ -104,8 +104,17 @@ export const BackupView: React.FC = () => {
   const [backupProgressMsg, setBackupProgressMsg] = useState<string>('');
 
   // Restore Modal State
+  const [isRestoreModalOpen, setIsRestoreModalOpen] = useState<boolean>(false);
+  const [isInspectingRestoreFile, setIsInspectingRestoreFile] = useState<boolean>(false);
+  const [restoreSelectionError, setRestoreSelectionError] = useState<string>('');
+  const [isDragOverRestore, setIsDragOverRestore] = useState<boolean>(false);
   const [selectedBackupForRestore, setSelectedBackupForRestore] = useState<BackupItem | null>(null);
   const [isRestoring, setIsRestoring] = useState<boolean>(false);
+  const [restoreFeedback, setRestoreFeedback] = useState<{
+    type: 'success' | 'error' | 'warning';
+    title: string;
+    message: string;
+  } | null>(null);
 
   // Destinations Details Modal State
   const [selectedBackupDetails, setSelectedBackupDetails] = useState<BackupItem | null>(null);
@@ -145,6 +154,7 @@ export const BackupView: React.FC = () => {
     // Subscribe to real-time configuration changes
     const unsubscribeConfig = backupService.onConfigChange(newConfig => {
       setConfig(newConfig);
+      loadBackups();
     });
 
     // Listen to scheduler notifications and refresh list
@@ -319,36 +329,95 @@ export const BackupView: React.FC = () => {
     }));
   };
 
-  // Select external backup file (for fresh Windows installation restore)
+  // Open Restore Modal
+  const handleOpenRestoreModal = () => {
+    setRestoreSelectionError('');
+    setIsDragOverRestore(false);
+    setIsRestoreModalOpen(true);
+    loadBackups();
+  };
+
+  // Validate a selected or dropped backup file and open confirmation
+  const inspectAndPrepareRestore = useCallback(async (filenameOrPath: string, existingItem?: BackupItem) => {
+    if (!filenameOrPath || isInspectingRestoreFile || isRestoring) return;
+    setIsInspectingRestoreFile(true);
+    setRestoreSelectionError('');
+    try {
+      const inspection = await backupService.inspectBackupFile(filenameOrPath);
+      if (!inspection.integrityValid) {
+        setRestoreSelectionError(inspection.error || 'ملف النسخة الاحتياطية غير صالح أو تالف.');
+        return;
+      }
+      setIsRestoreModalOpen(false);
+      setSelectedBackupForRestore({
+        id: existingItem?.id || inspection.filename,
+        filename: inspection.filename,
+        filepath: inspection.filepath || filenameOrPath,
+        size_bytes: existingItem?.size_bytes || 0,
+        size_formatted:
+          existingItem?.size_formatted ||
+          (inspection.backupKind === 'full' ? 'نسخة كاملة (Full)' : 'نسخة عادية'),
+        backup_type: existingItem?.backup_type || 'manual',
+        date:
+          existingItem?.date ||
+          inspection.manifest?.createdAt ||
+          new Date().toISOString().slice(0, 19).replace('T', ' '),
+        status: 'سليم ومتحقق منه',
+        destinations: existingItem?.destinations,
+      });
+    } catch (err: any) {
+      setRestoreSelectionError(err?.message || 'تعذر قراءة أو فحص ملف النسخة الاحتياطية المحدد.');
+    } finally {
+      setIsInspectingRestoreFile(false);
+    }
+  }, [isInspectingRestoreFile, isRestoring]);
+
+  // Listen to Tauri native drag-and-drop when Restore Modal is open
+  useEffect(() => {
+    if (!isRestoreModalOpen || !isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    import('@tauri-apps/api/webview')
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent(event => {
+          if (cancelled) return;
+          if (event.payload.type === 'over' || event.payload.type === 'enter') {
+            setIsDragOverRestore(true);
+          } else if (event.payload.type === 'leave') {
+            setIsDragOverRestore(false);
+          } else if (event.payload.type === 'drop') {
+            setIsDragOverRestore(false);
+            const droppedPath = event.payload.paths?.[0];
+            if (droppedPath) {
+              inspectAndPrepareRestore(droppedPath);
+            }
+          }
+        })
+      )
+      .then(fn => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // Fallback to HTML5 drag-and-drop if webview event is unavailable
+      });
+
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
+  }, [isRestoreModalOpen, inspectAndPrepareRestore]);
+
+  // Select external backup file via native file picker
   const handleSelectRestoreFile = async () => {
+    setRestoreSelectionError('');
     try {
       const selectedPath = await backupService.selectRestoreBackupFile();
       if (!selectedPath) return;
-      const inspection = await backupService.inspectBackupFile(selectedPath);
-      if (!inspection.integrityValid) {
-        showNotification({
-          type: 'error',
-          title: 'ملف النسخة الاحتياطية غير صالح',
-          message: inspection.error || 'تعذر التحقق من سلامة ملف النسخة الاحتياطية المحدد.',
-        });
-        return;
-      }
-      setSelectedBackupForRestore({
-        id: inspection.filename,
-        filename: inspection.filename,
-        filepath: inspection.filepath,
-        size_bytes: 0,
-        size_formatted: inspection.backupKind === 'full' ? 'نسخة كاملة (Full)' : 'نسخة عادية',
-        backup_type: 'manual',
-        date: inspection.manifest?.createdAt || new Date().toISOString().slice(0, 19).replace('T', ' '),
-        status: 'سليم ومتحقق منه',
-      });
+      await inspectAndPrepareRestore(selectedPath);
     } catch (err: any) {
-      showNotification({
-        type: 'error',
-        title: 'فشل فحص ملف النسخة الاحتياطية',
-        message: err.message || 'تعذر قراءة الملف المحدد',
-      });
+      setRestoreSelectionError(err?.message || 'تعذر فتح نافذة اختيار الملف.');
     }
   };
 
@@ -365,7 +434,7 @@ export const BackupView: React.FC = () => {
       setConfig(backupService.getBackupConfig());
 
       if (res.backupKind === 'full') {
-        showNotification({
+        setRestoreFeedback({
           type: res.unavailableExportPath ? 'warning' : 'success',
           title: 'تمت استعادة النسخة الاحتياطية الكاملة بنجاح',
           message: res.unavailableExportPath
@@ -373,7 +442,7 @@ export const BackupView: React.FC = () => {
             : `تمت استعادة قواعد البيانات والإعدادات والملفات (${res.restoredFileCount} ملف) من ${selectedBackupForRestore.filename}.`,
         });
       } else {
-        showNotification({
+        setRestoreFeedback({
           type: 'success',
           title: 'تم استرجاع قاعدة البيانات بنجاح',
           message: `تمت استعادة البيانات من ${selectedBackupForRestore.filename} بعد إنشاء نسخة حماية للبيانات السابقة.`,
@@ -382,10 +451,10 @@ export const BackupView: React.FC = () => {
       setSelectedBackupForRestore(null);
       await loadBackups();
     } catch (err: any) {
-      showNotification({
+      setRestoreFeedback({
         type: 'error',
         title: 'فشل استرجاع قاعدة البيانات',
-        message: err.message || 'الملف غير صالح أو فشل استرجاعه',
+        message: err?.message || 'الملف غير صالح أو فشل استرجاعه',
       });
     } finally {
       setIsRestoring(false);
@@ -633,7 +702,7 @@ export const BackupView: React.FC = () => {
             <Button
               variant="outline"
               size="md"
-              onClick={handleSelectRestoreFile}
+              onClick={handleOpenRestoreModal}
               leftIcon={<RotateCcw className="w-4 h-4 text-slate-600" />}
               className="border-slate-300 font-semibold"
             >
@@ -876,6 +945,149 @@ export const BackupView: React.FC = () => {
           </div>
         </Modal>
       )}
+
+      {/* Restore Selection Modal */}
+      <Modal
+        isOpen={isRestoreModalOpen}
+        onClose={() => !isInspectingRestoreFile && !isRestoring && setIsRestoreModalOpen(false)}
+        title="استعادة نسخة احتياطية"
+        size="lg"
+        footer={
+          <div className="flex justify-end w-full">
+            <Button
+              variant="ghost"
+              onClick={() => setIsRestoreModalOpen(false)}
+              disabled={isInspectingRestoreFile || isRestoring}
+            >
+              إلغاء
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          {restoreSelectionError && (
+            <div className="p-3 bg-red-50 border border-red-200 rounded-lg flex items-start gap-2.5 text-sm text-red-700">
+              <XCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <span>{restoreSelectionError}</span>
+            </div>
+          )}
+
+          {/* Configured Locations Info */}
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600 flex items-start gap-2">
+            <FolderOpen className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-semibold text-slate-700">مسارات النسخ الاحتياطي المعتمدة: </span>
+              <span className="font-mono text-slate-700" dir="ltr">
+                {config.destinations.length > 0
+                  ? config.destinations.join('  |  ')
+                  : 'المسار الافتراضي (ShopManagementSystem\\backups)'}
+              </span>
+            </div>
+          </div>
+
+          {/* Manual File Selection & Drag-and-Drop */}
+          <div
+            onDragOver={e => {
+              e.preventDefault();
+              setIsDragOverRestore(true);
+            }}
+            onDragLeave={() => setIsDragOverRestore(false)}
+            onDrop={e => {
+              e.preventDefault();
+              setIsDragOverRestore(false);
+              const file = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
+              const droppedPath = file?.path || e.dataTransfer.getData('text/plain');
+              if (droppedPath && droppedPath.trim()) {
+                inspectAndPrepareRestore(droppedPath.trim());
+              } else {
+                setRestoreSelectionError(
+                  'تعذر قراءة مسار الملف المسحوب مباشرة. يرجى استخدام زر "اختيار ملف من الجهاز...".'
+                );
+              }
+            }}
+            className={`p-5 border-2 border-dashed rounded-xl text-center transition-colors ${
+              isDragOverRestore
+                ? 'border-blue-500 bg-blue-50/70'
+                : 'border-slate-300 bg-slate-50/60 hover:border-slate-400'
+            }`}
+          >
+            <HardDriveUpload className="w-8 h-8 text-slate-500 mx-auto mb-2" />
+            <p className="text-sm font-semibold text-slate-800">
+              اسحب ملف النسخة الاحتياطية (.db) وأفلته هنا
+            </p>
+            <p className="text-xs text-slate-500 mt-1 mb-3">
+              أو اختر ملفاً يدوياً من مستكشف الملفات في ويندوز
+            </p>
+            <Button
+              variant="outline"
+              onClick={handleSelectRestoreFile}
+              disabled={isInspectingRestoreFile || isRestoring}
+              className="gap-2 bg-white border-slate-300 text-slate-700 font-semibold"
+            >
+              {isInspectingRestoreFile ? (
+                <>
+                  <Spinner size="sm" /> جاري فحص الملف...
+                </>
+              ) : (
+                <>
+                  <FolderOpen className="w-4 h-4" /> اختيار ملف من الجهاز...
+                </>
+              )}
+            </Button>
+          </div>
+
+          {/* Existing Backups List */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <h4 className="text-sm font-bold text-slate-800">النسخ الاحتياطية المتوفرة</h4>
+              {isLoading && <Spinner size="sm" />}
+            </div>
+
+            {isLoading ? (
+              <div className="py-6 text-center text-sm text-slate-500">
+                جاري البحث عن النسخ الاحتياطية...
+              </div>
+            ) : backups.length === 0 ? (
+              <div className="py-6 text-center text-sm text-slate-500 border border-slate-200 rounded-lg bg-slate-50">
+                لا توجد نسخ احتياطية متوفرة في المسارات المحددة حالياً.
+              </div>
+            ) : (
+              <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-200">
+                {backups.map(item => {
+                  const targetPath =
+                    item.filepath && item.filepath !== item.filename ? item.filepath : item.filename;
+                  return (
+                    <button
+                      key={item.id + '_' + item.filepath}
+                      type="button"
+                      disabled={isInspectingRestoreFile || isRestoring}
+                      onClick={() => inspectAndPrepareRestore(targetPath, item)}
+                      className="w-full text-right p-3 hover:bg-slate-50 transition-colors flex items-center justify-between gap-3 disabled:opacity-50"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-sm text-slate-900 truncate" dir="ltr">
+                          {item.filename}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span>{formatTime12Hour(item.date)}</span>
+                          <span>•</span>
+                          <span>{item.size_formatted}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono truncate mt-0.5" dir="ltr">
+                          {item.filepath}
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-xs font-semibold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-md border border-blue-200">
+                        استعادة
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </Modal>
 
       {/* Restore Confirmation Modal */}
       {selectedBackupForRestore && (
@@ -1317,6 +1529,36 @@ export const BackupView: React.FC = () => {
                 />
               </div>
             </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Restore Result Feedback Modal */}
+      {restoreFeedback && (
+        <Modal
+          isOpen={!!restoreFeedback}
+          onClose={() => setRestoreFeedback(null)}
+          title={restoreFeedback.title}
+          size="md"
+          footer={
+            <div className="flex justify-end w-full">
+              <Button variant="primary" onClick={() => setRestoreFeedback(null)}>
+                حسناً
+              </Button>
+            </div>
+          }
+        >
+          <div className="flex items-start gap-3">
+            {restoreFeedback.type === 'success' && (
+              <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
+            )}
+            {restoreFeedback.type === 'warning' && (
+              <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
+            )}
+            {restoreFeedback.type === 'error' && (
+              <XCircle className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
+            )}
+            <p className="text-sm text-slate-700 leading-relaxed">{restoreFeedback.message}</p>
           </div>
         </Modal>
       )}

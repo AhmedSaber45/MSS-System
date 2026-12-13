@@ -514,8 +514,8 @@ fn set_windows_startup_status(enabled: bool) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn get_accessories_backups() -> Result<Vec<BackupInfo>, String> {
-    list_all_backups()
+fn get_accessories_backups(destinations: Option<Vec<String>>) -> Result<Vec<BackupInfo>, String> {
+    list_all_backups(destinations)
 }
 
 #[tauri::command]

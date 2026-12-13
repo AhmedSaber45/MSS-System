@@ -188,13 +188,18 @@ export const backupService = {
   },
 
   /**
-   * Get all available backups.
+   * Get all available backups from configured destinations (or default directory if none configured).
    * Checks Tauri backend first; falls back to local storage cache.
    */
-  async getBackups(): Promise<BackupItem[]> {
+  async getBackups(destinations?: string[]): Promise<BackupItem[]> {
+    const targetDestinations =
+      destinations !== undefined ? destinations : this.getBackupConfig().destinations;
+
     if (isTauri()) {
       try {
-        const tauriBackups = await invoke<BackupItem[]>('get_accessories_backups');
+        const tauriBackups = await invoke<BackupItem[]>('get_accessories_backups', {
+          destinations: targetDestinations.length > 0 ? targetDestinations : null,
+        });
         if (Array.isArray(tauriBackups)) {
           const localList = getLocalBackups();
           const localMap = new Map<string, BackupItem>();
