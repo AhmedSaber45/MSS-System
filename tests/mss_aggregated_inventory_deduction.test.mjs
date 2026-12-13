@@ -726,7 +726,7 @@ test('MSS Aggregated Inventory Deduction & Sync Idempotency Regression Suite (Is
       customer_phone: '01000000000',
       deposit_amount: 1000,
       agreed_price: 8000,
-      expiry_date: '2026-12-10',
+      expiry_date: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
       items: [
         {
           device_id: BULK_DELL_5580_ID,
