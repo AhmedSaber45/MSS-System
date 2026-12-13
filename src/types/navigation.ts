@@ -9,6 +9,7 @@ export type AccessoriesRoute =
   | 'inventory'
   | 'sales'
   | 'invoices'
+  | 'sales-history'
   | 'returns'
   | 'reports'
   | 'history'

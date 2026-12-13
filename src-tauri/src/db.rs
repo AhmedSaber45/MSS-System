@@ -892,6 +892,18 @@ pub fn delete_product(conn: &Connection, id: &str) -> Result<(), String> {
     if rows_affected == 0 {
         return Err("لم يتم العثور على الصنف لحذفه".into());
     }
+    // 9. Create accessories_services table (Reusable Services Catalog)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS accessories_services (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            default_price REAL NOT NULL CHECK (default_price >= 0),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+        [],
+    )?;
+
     Ok(())
 }
 
@@ -1134,6 +1146,44 @@ pub fn fetch_purchase_items(conn: &Connection, purchase_id: &str) -> Result<Vec<
                 quantity: row.get(5)?,
                 unit_cost: row.get(6)?,
                 total_cost: row.get(7)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut items = Vec::new();
+    for i in item_iter {
+        items.push(i.map_err(|e| e.to_string())?);
+    }
+    Ok(items)
+}
+
+pub fn fetch_all_invoice_items(conn: &Connection) -> Result<Vec<InvoiceItem>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, invoice_id, product_id, product_name, product_code, barcode, 
+                    quantity, original_price, discount, actual_price, cost_snapshot, line_total,
+                    COALESCE(item_type, 'product')
+             FROM accessories_invoice_items
+             ORDER BY product_name ASC",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let item_iter = stmt
+        .query_map([], |row| {
+            Ok(InvoiceItem {
+                id: row.get(0)?,
+                invoice_id: row.get(1)?,
+                product_id: row.get(2)?,
+                product_name: row.get(3)?,
+                product_code: row.get(4)?,
+                barcode: row.get(5)?,
+                quantity: row.get(6)?,
+                original_price: row.get(7)?,
+                discount: row.get(8)?,
+                actual_price: row.get(9)?,
+                cost_snapshot: row.get(10)?,
+                line_total: row.get(11)?,
+                item_type: row.get(12)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -1520,6 +1570,44 @@ pub fn fetch_invoice_items(conn: &Connection, invoice_id: &str) -> Result<Vec<In
 
     let item_iter = stmt
         .query_map(params![invoice_id], |row| {
+            Ok(InvoiceItem {
+                id: row.get(0)?,
+                invoice_id: row.get(1)?,
+                product_id: row.get(2)?,
+                product_name: row.get(3)?,
+                product_code: row.get(4)?,
+                barcode: row.get(5)?,
+                quantity: row.get(6)?,
+                original_price: row.get(7)?,
+                discount: row.get(8)?,
+                actual_price: row.get(9)?,
+                cost_snapshot: row.get(10)?,
+                line_total: row.get(11)?,
+                item_type: row.get(12)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut items = Vec::new();
+    for i in item_iter {
+        items.push(i.map_err(|e| e.to_string())?);
+    }
+    Ok(items)
+}
+
+pub fn fetch_all_invoice_items(conn: &Connection) -> Result<Vec<InvoiceItem>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, invoice_id, product_id, product_name, product_code, barcode, 
+                    quantity, original_price, discount, actual_price, cost_snapshot, line_total,
+                    COALESCE(item_type, 'product')
+             FROM accessories_invoice_items
+             ORDER BY product_name ASC",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let item_iter = stmt
+        .query_map([], |row| {
             Ok(InvoiceItem {
                 id: row.get(0)?,
                 invoice_id: row.get(1)?,
@@ -2350,10 +2438,22 @@ pub fn execute_multi_destination_backup_with_options(
     // Clean up staging file
     let _ = fs::remove_file(&staging_path);
 
-    // Apply auto retention pruning
-    if trig == "scheduled" || trig == "after_operation" {
-        let keep = if retention_count > 0 { retention_count } else { 10 };
-        let _ = prune_backups(keep);
+    // Apply retention pruning per successful destination and per backup type
+    let keep = if retention_count > 0 { retention_count } else { 10 };
+    let backup_group = if full_backup { "full" } else { "standard" };
+    let mut retention_warnings: Vec<String> = Vec::new();
+    for d in &dest_results {
+        if d.status == "success" {
+            let dest_dir = std::path::Path::new(&d.path);
+            let target_dir = if dest_dir.is_file() {
+                dest_dir.parent().unwrap_or(dest_dir)
+            } else {
+                dest_dir
+            };
+            if let Err(err) = prune_backups_in_directory(target_dir, backup_group, keep) {
+                retention_warnings.push(format!("{}: {}", d.path, err));
+            }
+        }
     }
 
     let overall_status = if fail_count == 0 {
@@ -2450,35 +2550,99 @@ pub fn create_backup_file(
     })
 }
 
-pub fn prune_backups(keep_count: usize) -> Result<(), String> {
-    let backups_dir = get_backups_dir();
-    let entries = fs::read_dir(&backups_dir).map_err(|e| e.to_string())?;
+static BACKUP_RETENTION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    let mut auto_files = Vec::new();
+pub fn is_eligible_backup_filename(fname: &str, backup_group: &str) -> bool {
+    let has_valid_ext = fname.ends_with(".asbackup")
+        || fname.ends_with(".db")
+        || fname.ends_with(".json")
+        || fname.ends_with(".zip");
+    if !has_valid_ext {
+        return false;
+    }
+    match backup_group {
+        "full" => fname.starts_with("Full AS System Backup_"),
+        "standard" => {
+            fname.starts_with("AS System Backup_") || fname.starts_with("accessories_backup_")
+        }
+        _ => false,
+    }
+}
+
+pub fn prune_backups_in_directory(
+    dir: &std::path::Path,
+    backup_group: &str,
+    keep_count: usize,
+) -> Result<(), String> {
+    if keep_count == 0 || !dir.exists() || !dir.is_dir() {
+        return Ok(());
+    }
+    let _guard = BACKUP_RETENTION_LOCK
+        .lock()
+        .map_err(|_| "تعذر قفل عملية تنظيف النسخ الاحتياطية".to_string())?;
+
+    let entries = fs::read_dir(dir).map_err(|e| format!("تعذر قراءة مجلد النسخ: {}", e))?;
+    let mut eligible: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
+
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_file() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_file() {
-            let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let is_auto = (fname.starts_with("accessories_backup_") && fname.contains("_auto.db"))
-                || (fname.starts_with("MSS_Backup_") && !fname.contains("_manual"))
-                || ((fname.starts_with("AS System Backup_") || fname.starts_with("Full AS System Backup_"))
-                    && !fname.contains("_manual"));
-            if is_auto {
-                if let Ok(meta) = entry.metadata() {
-                    if let Ok(modified) = meta.modified() {
-                        auto_files.push((path, modified));
-                    }
-                }
+        let fname = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        if !is_eligible_backup_filename(&fname, backup_group) {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if let Ok(modified) = meta.modified() {
+                eligible.push((path, modified));
             }
         }
     }
 
-    if auto_files.len() > keep_count {
-        auto_files.sort_by(|a, b| b.1.cmp(&a.1));
-        for (path, _) in &auto_files[keep_count..] {
-            let _ = fs::remove_file(path);
+    if eligible.len() <= keep_count {
+        return Ok(());
+    }
+
+    eligible.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut errors: Vec<String> = Vec::new();
+    for (path, _) in &eligible[keep_count..] {
+        if let Err(e) = fs::remove_file(path) {
+            errors.push(format!("{}: {}", path.display(), e));
         }
     }
+
+    if !errors.is_empty() {
+        return Err(format!("فشل حذف بعض النسخ القديمة: {}", errors.join(" | ")));
+    }
+    Ok(())
+}
+
+pub fn prune_backups(keep_count: usize) -> Result<(), String> {
+    let backups_dir = get_backups_dir();
+    prune_backups_in_directory(&backups_dir, "standard", keep_count)?;
+    prune_backups_in_directory(&backups_dir, "full", keep_count)?;
+    Ok(())
+}
+
+    // 9. Create accessories_services table (Reusable Services Catalog)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS accessories_services (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            default_price REAL NOT NULL CHECK (default_price >= 0),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+        [],
+    )?;
 
     Ok(())
 }
@@ -2620,6 +2784,18 @@ pub fn restore_db_from_backup(filename: &str) -> Result<(), String> {
     fs::copy(&source_path, &db_path)
         .map_err(|e| format!("فشل استرجاع قاعدة البيانات: {}", e))?;
 
+    // 9. Create accessories_services table (Reusable Services Catalog)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS accessories_services (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            default_price REAL NOT NULL CHECK (default_price >= 0),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+        [],
+    )?;
+
     Ok(())
 }
 
@@ -2641,6 +2817,18 @@ pub fn export_backup_file(filename: &str, target_path: &str) -> Result<(), Strin
 
     fs::copy(&source_path, &final_dest)
         .map_err(|e| format!("فشل تصدير النسخة الاحتياطية إلى المسار المحدد: {}", e))?;
+
+    // 9. Create accessories_services table (Reusable Services Catalog)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS accessories_services (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            default_price REAL NOT NULL CHECK (default_price >= 0),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+        [],
+    )?;
 
     Ok(())
 }

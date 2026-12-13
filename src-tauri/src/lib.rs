@@ -123,6 +123,148 @@ fn get_accessories_invoice_items(
     fetch_invoice_items(&conn, &invoice_id)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AccessoriesServiceRecord {
+    id: String,
+    name: String,
+    default_price: f64,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(serde::Deserialize)]
+struct CreateAccessoriesServiceInput {
+    name: String,
+    default_price: f64,
+}
+
+#[derive(serde::Deserialize)]
+struct UpdateAccessoriesServiceInput {
+    id: String,
+    name: String,
+    default_price: f64,
+}
+
+#[tauri::command]
+fn get_accessories_services(state: State<DbState>) -> Result<Vec<AccessoriesServiceRecord>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT id, name, default_price, created_at, updated_at FROM accessories_services ORDER BY name ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(AccessoriesServiceRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                default_price: row.get(2)?,
+                created_at: row.get(3)?,
+                updated_at: row.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut items = Vec::new();
+    for r in rows {
+        items.push(r.map_err(|e| e.to_string())?);
+    }
+    Ok(items)
+}
+
+#[tauri::command]
+fn create_accessories_service(
+    state: State<DbState>,
+    input: CreateAccessoriesServiceInput,
+) -> Result<AccessoriesServiceRecord, String> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err("يرجى إدخال اسم الخدمة.".to_string());
+    }
+    if input.default_price < 0.0 || !input.default_price.is_finite() {
+        return Err("السعر الافتراضي يجب أن يكون رقماً صحيحاً غير سالب.".to_string());
+    }
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Local::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO accessories_services (id, name, default_price, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![id, name, input.default_price, now, now],
+    )
+    .map_err(|e| {
+        if e.to_string().contains("UNIQUE constraint failed") {
+            "اسم الخدمة مسجل مسبقاً.".to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
+    Ok(AccessoriesServiceRecord {
+        id,
+        name,
+        default_price: input.default_price,
+        created_at: now.clone(),
+        updated_at: now,
+    })
+}
+
+#[tauri::command]
+fn update_accessories_service(
+    state: State<DbState>,
+    input: UpdateAccessoriesServiceInput,
+) -> Result<AccessoriesServiceRecord, String> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err("يرجى إدخال اسم الخدمة.".to_string());
+    }
+    if input.default_price < 0.0 || !input.default_price.is_finite() {
+        return Err("السعر الافتراضي يجب أن يكون رقماً صحيحاً غير سالب.".to_string());
+    }
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let now = chrono::Local::now().to_rfc3339();
+    let affected = conn
+        .execute(
+            "UPDATE accessories_services SET name = ?1, default_price = ?2, updated_at = ?3 WHERE id = ?4",
+            rusqlite::params![name, input.default_price, now, input.id],
+        )
+        .map_err(|e| {
+            if e.to_string().contains("UNIQUE constraint failed") {
+                "اسم الخدمة مسجل مسبقاً.".to_string()
+            } else {
+                e.to_string()
+            }
+        })?;
+    if affected == 0 {
+        return Err("الخدمة غير موجودة.".to_string());
+    }
+    let created_at: String = conn
+        .query_row(
+            "SELECT created_at FROM accessories_services WHERE id = ?1",
+            rusqlite::params![input.id],
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|_| now.clone());
+    Ok(AccessoriesServiceRecord {
+        id: input.id,
+        name,
+        default_price: input.default_price,
+        created_at,
+        updated_at: now,
+    })
+}
+
+#[tauri::command]
+fn delete_accessories_service(state: State<DbState>, id: String) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM accessories_services WHERE id = ?1", rusqlite::params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_all_accessories_invoice_items(
+    state: State<DbState>,
+) -> Result<Vec<InvoiceItem>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    fetch_all_invoice_items(&conn)
+}
+
 // Inventory & Movement Commands
 #[tauri::command]
 fn adjust_accessories_stock(
@@ -769,6 +911,11 @@ pub fn run() {
             create_accessories_sale,
             get_accessories_invoices,
             get_accessories_invoice_items,
+            get_all_accessories_invoice_items,
+            get_accessories_services,
+            create_accessories_service,
+            update_accessories_service,
+            delete_accessories_service,
             create_accessories_return,
             get_accessories_returns,
             get_accessories_return_items,

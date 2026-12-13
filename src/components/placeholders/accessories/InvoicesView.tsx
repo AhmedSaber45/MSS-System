@@ -27,7 +27,7 @@ import {
 import { formatCurrency } from '@/lib/utils';
 import { DateRangeInputs } from '@/components/common/DateRangeInputs';
 import { useDateRangeFilter } from '@/lib/dateValidation';
-import { salesService } from '@/services/salesService.ts';
+import { salesService, formatInvoiceDateTime } from '@/services/salesService.ts';
 import { PrintableInvoice } from '@/components/sales/PrintableInvoice.tsx';
 import { documentPrintService } from '@/lib/documentPrintService';
 import { usePageRefresh } from '@/context/PageRefreshContext';
@@ -43,6 +43,7 @@ export const InvoicesView: React.FC = () => {
   const { isRefreshing, triggerRefresh } = usePageRefresh();
   const { showNotification } = useNotification();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [itemsByInvoiceId, setItemsByInvoiceId] = useState<Record<string, InvoiceItem[]>>({});
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   // Filters
@@ -66,13 +67,22 @@ export const InvoicesView: React.FC = () => {
   const loadInvoices = useCallback(async () => {
     setIsLoading(true);
     try {
-      const data = await salesService.getInvoices({
-        query: searchQuery,
-        startDate: dateFilter.startDate || undefined,
-        endDate: dateFilter.endDate || undefined,
-        paymentMethod: paymentFilter,
-        paymentStatus: paymentStatusFilter !== 'ALL' ? paymentStatusFilter : undefined,
-      });
+      const [data, allItems] = await Promise.all([
+        salesService.getInvoices({
+          query: searchQuery,
+          startDate: dateFilter.startDate || undefined,
+          endDate: dateFilter.endDate || undefined,
+          paymentMethod: paymentFilter,
+          paymentStatus: paymentStatusFilter !== 'ALL' ? paymentStatusFilter : undefined,
+        }),
+        salesService.getAllInvoiceItems(),
+      ]);
+      const grouped: Record<string, InvoiceItem[]> = {};
+      for (const item of allItems) {
+        if (!grouped[item.invoice_id]) grouped[item.invoice_id] = [];
+        grouped[item.invoice_id].push(item);
+      }
+      setItemsByInvoiceId(grouped);
       setInvoices(data);
     } catch (err: any) {
       console.error('Failed to load invoices:', err);
@@ -232,12 +242,41 @@ export const InvoicesView: React.FC = () => {
     },
     {
       key: 'invoice_date',
-      header: 'التاريخ',
+      header: 'التاريخ والوقت',
       render: (inv: Invoice) => (
-        <span className="font-mono text-slate-700 text-sm font-medium tabular-nums">
-          {inv.invoice_date}
+        <span className="font-mono text-slate-700 text-xs font-medium tabular-nums whitespace-nowrap" dir="ltr">
+          {formatInvoiceDateTime(inv.created_at, inv.invoice_date).combined}
         </span>
       ),
+    },
+    {
+      key: 'sold_items',
+      header: 'الأصناف المباعة',
+      render: (inv: Invoice) => {
+        const items = itemsByInvoiceId[inv.id] || [];
+        if (items.length === 0) {
+          return <span className="text-xs text-slate-400">—</span>;
+        }
+        const visible = items.slice(0, 3);
+        const remaining = items.length - visible.length;
+        return (
+          <div className="space-y-0.5 max-w-[220px]" title={items.map(i => `${i.product_name} (${i.quantity})`).join('، ')}>
+            {visible.map(item => (
+              <div key={item.id} className="text-xs text-slate-800 font-medium truncate">
+                {item.product_name}
+                {item.quantity > 1 && (
+                  <span className="text-slate-500 font-mono mr-1">×{item.quantity}</span>
+                )}
+              </div>
+            ))}
+            {remaining > 0 && (
+              <div className="text-[11px] font-bold text-slate-500">
+                +{remaining} أصناف أخرى
+              </div>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'customer_name',
@@ -614,12 +653,22 @@ export const InvoicesView: React.FC = () => {
                 </p>
               </div>
             ) : (
-              <PrintableInvoice
-                invoice={selectedInvoice}
-                items={selectedItems}
-                format={printFormat}
-                onFormatChange={setPrintFormat}
-              />
+              <>
+                {selectedInvoice.notes && selectedInvoice.notes.trim() && (
+                  <div className="mb-4 p-3 rounded-lg bg-slate-50 border border-slate-200 text-right" dir="rtl">
+                    <p className="text-xs font-bold text-slate-600 mb-1">ملاحظات الفاتورة:</p>
+                    <p className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                      {selectedInvoice.notes}
+                    </p>
+                  </div>
+                )}
+                <PrintableInvoice
+                  invoice={selectedInvoice}
+                  items={selectedItems}
+                  format={printFormat}
+                  onFormatChange={setPrintFormat}
+                />
+              </>
             )
           ) : (
             <PaymentHistorySection

@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { userPreferencesService, PREF_KEYS } from '@/services/userPreferencesService';
+import { calculateTwoLevelCostWarnings } from '@/lib/accounting';
+import { accessoriesServicesService } from '@/services/accessoriesServicesService.ts';
+import type { AccessoriesServiceItem } from '@/types/service.ts';
+import { ServicesManagementModal } from './ServicesManagementModal';
 import { Button } from '@/components/common/Button';
 import { Input } from '@/components/common/Input';
 import { Card, CardHeader, CardTitle, CardContent, CardFooter } from '@/components/common/Card';
@@ -88,22 +92,36 @@ export const SalesView: React.FC = () => {
   const [maintQuantity, setMaintQuantity] = useState<number>(1);
   const [maintDiscount, setMaintDiscount] = useState<string>('');
   const [maintError, setMaintError] = useState<string>('');
+  const [savedServices, setSavedServices] = useState<AccessoriesServiceItem[]>([]);
+  const [selectedSavedServiceId, setSelectedSavedServiceId] = useState<string>('');
+  const [isServicesModalOpen, setIsServicesModalOpen] = useState<boolean>(false);
 
   // Success print modal state
   const [completedInvoice, setCompletedInvoice] = useState<Invoice | null>(null);
   const [completedItems, setCompletedItems] = useState<InvoiceItem[]>([]);
   const [printFormat, setPrintFormat] = useState<'a4' | 'thermal'>('thermal');
 
+  const loadServices = useCallback(async () => {
+    try {
+      const srvs = await accessoriesServicesService.getServices();
+      setSavedServices(srvs);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   // Load products and next invoice number
   const loadData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [prods, nextNum] = await Promise.all([
+      const [prods, nextNum, srvs] = await Promise.all([
         productsService.getProducts(),
         salesService.generateNextInvoiceNumber(),
+        accessoriesServicesService.getServices(),
       ]);
       setProducts(prods);
       setNextInvoiceNumber(nextNum);
+      setSavedServices(srvs);
     } catch (err: any) {
       showNotification({
         type: 'error',
@@ -393,6 +411,19 @@ export const SalesView: React.FC = () => {
     return Math.max(0, subtotal - invoiceDiscount);
   }, [subtotal, invoiceDiscount]);
 
+  const twoLevelCostWarnings = useMemo(() => {
+    return calculateTwoLevelCostWarnings(
+      cart.map((item, idx) => ({
+        id: item.id || item.product?.id || `cart-${idx}`,
+        name: item.item_type === 'maintenance' ? (item.description || 'خدمة') : (item.product?.name || ''),
+        quantity: item.quantity,
+        lineTotal: item.line_total,
+        costPrice: item.item_type === 'maintenance' ? 0 : (item.product?.cost ?? 0),
+      })),
+      invoiceDiscount
+    );
+  }, [cart, invoiceDiscount]);
+
   const remainingBalance = useMemo(() => {
     if (paymentType === 'FULL') return 0;
     return Math.max(0, Math.round((finalTotal - initialPayment) * 100) / 100);
@@ -553,14 +584,33 @@ export const SalesView: React.FC = () => {
                 onClick={handleOpenAddMaintenance}
                 leftIcon={<Wrench className="w-4.5 h-4.5 text-white" />}
                 className="bg-amber-600 hover:bg-amber-700 text-white font-bold shrink-0 shadow-xs"
-                title="إضافة خدمة صيانة يدوية للفاتورة الحالية"
+                title="إضافة خدمة أو صيانة للفاتورة الحالية"
               >
-                صيانة
+                صيانة / خدمة
+              </Button>
+              <Button
+                variant="outline"
+                size="md"
+                onClick={() => setIsServicesModalOpen(true)}
+                className="shrink-0 font-bold"
+                title="إدارة الخدمات المحفوظة"
+              >
+                إدارة الخدمات
               </Button>
             </div>
 
             {/* Category Filter Buttons */}
-            <div className="flex items-center gap-2 mt-3 overflow-x-auto pb-1 text-sm">
+            <div
+              className="flex items-center gap-2 mt-3 overflow-x-auto pb-1 text-sm"
+              onWheel={e => {
+                const el = e.currentTarget;
+                if (el.scrollWidth <= el.clientWidth) return;
+                const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+                if (delta === 0) return;
+                e.preventDefault();
+                el.scrollLeft += delta;
+              }}
+            >
               <button
                 type="button"
                 onClick={() => setSelectedCategory('ALL')}
@@ -839,21 +889,37 @@ export const SalesView: React.FC = () => {
                 </div>
               ) : (
                 <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-0.5">
-                  {cart.map(item => {
+                  {cart.map((item, idx) => {
                     const isMaintenance = item.item_type === 'maintenance';
                     const itemId = item.id || (item.product ? item.product.id : `item-${Math.random()}`);
                     const itemName = isMaintenance ? item.description : item.product?.name;
                     const itemCode = isMaintenance ? 'خدمة صيانة يدوية' : item.product?.code;
+                    const lineWarning = twoLevelCostWarnings.lineWarnings[idx];
 
                     return (
                       <div
                         key={itemId}
                         className={`p-3 rounded-lg border space-y-2 text-sm ${
-                          isMaintenance
-                            ? 'bg-amber-50/70 border-amber-200'
-                            : 'bg-slate-50/90 border-slate-300'
+                          lineWarning?.isBelowCost
+                            ? 'bg-rose-50/60 border-rose-300'
+                            : isMaintenance
+                              ? 'bg-amber-50/70 border-amber-200'
+                              : 'bg-slate-50/90 border-slate-300'
                         }`}
                       >
+                        {lineWarning?.isBelowCost && (
+                          <div
+                            role="alert"
+                            className="p-2 rounded bg-rose-100/80 border border-rose-300 text-[11px] text-rose-900 space-y-0.5"
+                          >
+                            <p className="font-bold">تحذير: {lineWarning.name} يُباع بأقل من التكلفة</p>
+                            <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-medium text-rose-800">
+                              <span>البيع بعد الخصم: <strong className="font-mono">{formatCurrency(lineWarning.effectiveSellingAmount)}</strong></span>
+                              <span>التكلفة: <strong className="font-mono">{formatCurrency(lineWarning.lineCost)}</strong></span>
+                              <span>الخسارة: <strong className="font-mono">{formatCurrency(lineWarning.lossAmount)}</strong></span>
+                            </div>
+                          </div>
+                        )}
                         {/* Top: Name, Code & Delete */}
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex-1">
@@ -1133,6 +1199,21 @@ export const SalesView: React.FC = () => {
                     })}
                   </div>
                 </div>
+
+                {/* Optional Invoice Notes */}
+                <div className="pt-1">
+                  <label className="text-xs font-bold text-slate-600 mb-1.5 block">
+                    ملاحظات الفاتورة (اختياري)
+                  </label>
+                  <textarea
+                    value={saleNotes}
+                    onChange={e => setSaleNotes(e.target.value)}
+                    placeholder="أضف أي ملاحظات خاصة بالفاتورة..."
+                    rows={2}
+                    dir="rtl"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none resize-y"
+                  />
+                </div>
               </div>
             </CardContent>
 
@@ -1172,6 +1253,29 @@ export const SalesView: React.FC = () => {
                   <span className="text-xl text-slate-900 font-mono font-bold tabular-nums">{formatCurrency(finalTotal)}</span>
                 </div>
 
+                {cart.length > 0 && twoLevelCostWarnings.isInvoiceBelowCost && (
+                  <div
+                    role="alert"
+                    className="p-2.5 bg-rose-50 border border-rose-300 rounded-lg text-xs text-rose-900 space-y-1"
+                  >
+                    <p className="font-bold">
+                      تحذير: إجمالي الفاتورة أقل من إجمالي التكلفة
+                    </p>
+                    <div className="flex justify-between font-medium text-rose-800">
+                      <span>إجمالي التكلفة:</span>
+                      <span className="font-mono font-bold tabular-nums">{formatCurrency(twoLevelCostWarnings.totalCost)}</span>
+                    </div>
+                    <div className="flex justify-between font-medium text-rose-800">
+                      <span>صافي الفاتورة بعد الخصم:</span>
+                      <span className="font-mono font-bold tabular-nums">{formatCurrency(twoLevelCostWarnings.finalTotal)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold text-rose-900 border-t border-rose-200 pt-1">
+                      <span>إجمالي الخسارة:</span>
+                      <span className="font-mono tabular-nums">{formatCurrency(twoLevelCostWarnings.invoiceLossAmount)}</span>
+                    </div>
+                  </div>
+                )}
+
                 {paymentType === 'DEFERRED' && (
                   <div className="p-2.5 bg-amber-50/90 border border-amber-200 rounded-lg space-y-1.5 text-xs">
                     <div className="flex justify-between font-bold text-amber-950">
@@ -1206,6 +1310,14 @@ export const SalesView: React.FC = () => {
         </div>
       </div>
 
+      {/* Services Management Modal */}
+      <ServicesManagementModal
+        isOpen={isServicesModalOpen}
+        onClose={() => setIsServicesModalOpen(false)}
+        services={savedServices}
+        onServicesChanged={loadServices}
+      />
+
       {/* Maintenance Item Modal */}
       <Modal
         isOpen={isMaintenanceModalOpen}
@@ -1238,6 +1350,36 @@ export const SalesView: React.FC = () => {
           {maintError && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-800 text-xs font-bold">
               {maintError}
+            </div>
+          )}
+
+          {!editingMaintenanceId && savedServices.length > 0 && (
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1.5">
+                اختيار خدمة محفوظة (اختياري)
+              </label>
+              <select
+                value={selectedSavedServiceId}
+                onChange={e => {
+                  const id = e.target.value;
+                  setSelectedSavedServiceId(id);
+                  if (!id) return;
+                  const found = savedServices.find(s => s.id === id);
+                  if (found) {
+                    setMaintDescription(found.name);
+                    setMaintPrice(String(found.default_price));
+                    if (maintError) setMaintError('');
+                  }
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-500 focus:outline-none"
+              >
+                <option value="">-- خدمة يدوية --</option>
+                {savedServices.map(srv => (
+                  <option key={srv.id} value={srv.id}>
+                    {srv.name} ({formatCurrency(srv.default_price)})
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 

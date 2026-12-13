@@ -17,6 +17,7 @@ import { PurchasesView } from '../placeholders/accessories/PurchasesView';
 import { InventoryView } from '../placeholders/accessories/InventoryView';
 import { SalesView } from '../placeholders/accessories/SalesView';
 import { InvoicesView } from '../placeholders/accessories/InvoicesView';
+import { SalesHistoryView } from '../placeholders/accessories/SalesHistoryView';
 import { ReturnsView } from '../placeholders/accessories/ReturnsView';
 import { ReportsView } from '../placeholders/accessories/ReportsView';
 import { AccessoriesExpensesView } from '../placeholders/accessories/AccessoriesExpensesView';
@@ -61,6 +62,8 @@ export const AppShell: React.FC = () => {
           return <SalesView />;
         case 'invoices':
           return <InvoicesView />;
+        case 'sales-history':
+          return <SalesHistoryView />;
         case 'returns':
           return <ReturnsView />;
         case 'reports':

@@ -60,6 +60,12 @@ export const accessoriesNavItems: NavItemConfig[] = [
     icon: Receipt,
   },
   {
+    id: 'sales-history',
+    label: 'سجل المبيعات التفصيلي',
+    description: 'عرض تفاصيل كل قطعة مباعة مع التاريخ والوقت والتكلفة',
+    icon: History,
+  },
+  {
     id: 'returns',
     label: 'المرتجعات ',
     description: 'استرجاع الأصناف وإلغاء العمليات بأمان',

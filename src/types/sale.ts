@@ -122,3 +122,19 @@ export interface CartItem {
   actual_price: number;
   line_total: number;
 }
+
+export interface AccessoriesSaleHistoryRecord {
+  id: string;
+  invoice_id: string;
+  invoice_number: string;
+  invoice_item_id: string;
+  product_name: string;
+  piece_index: number;
+  piece_total: number;
+  sale_iso_date: string;
+  sale_date: string;
+  sale_time: string;
+  selling_price: number;
+  cost_price: number;
+  created_at: string;
+}

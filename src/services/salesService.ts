@@ -9,6 +9,7 @@ import type {
   InstallmentScheduleItem,
   NewPaymentInput,
   InstallmentPlanInput,
+  AccessoriesSaleHistoryRecord,
 } from '../types/sale.ts';
 import { productsService } from './productsService.ts';
 import { inventoryService } from './inventoryService.ts';
@@ -97,6 +98,89 @@ function getLocalSchedules(): InstallmentScheduleItem[] {
 
 function saveLocalSchedules(schedules: InstallmentScheduleItem[]): void {
   localStorage.setItem(ACCESSORIES_SCHEDULES_STORAGE_KEY, JSON.stringify(schedules));
+}
+
+export function formatInvoiceDateTime(
+  createdAt?: string | null,
+  fallbackDate?: string | null
+): { dateStr: string; timeStr: string; isoDate: string; combined: string } {
+  const raw = createdAt || fallbackDate || '';
+  const parsed = raw ? new Date(raw) : null;
+  if (parsed && !isNaN(parsed.getTime())) {
+    const day = String(parsed.getDate()).padStart(2, '0');
+    const month = String(parsed.getMonth() + 1).padStart(2, '0');
+    const year = parsed.getFullYear();
+    const hours24 = parsed.getHours();
+    const minutes = String(parsed.getMinutes()).padStart(2, '0');
+    const ampm = hours24 >= 12 ? 'PM' : 'AM';
+    const hours12 = String(hours24 % 12 || 12).padStart(2, '0');
+    const dateStr = `${day}/${month}/${year}`;
+    const timeStr = `${hours12}:${minutes} ${ampm}`;
+    const isoDate = `${year}-${month}-${day}`;
+    return {
+      dateStr,
+      timeStr,
+      isoDate,
+      combined: `${dateStr} — ${timeStr}`,
+    };
+  }
+
+  const cleanFallback = (fallbackDate || '').slice(0, 10);
+  return {
+    dateStr: cleanFallback || '—',
+    timeStr: '—',
+    isoDate: cleanFallback,
+    combined: cleanFallback || '—',
+  };
+}
+
+export function buildSalesHistoryRecords(
+  invoices: Invoice[],
+  items: InvoiceItem[],
+  filters?: { startDate?: string; endDate?: string }
+): AccessoriesSaleHistoryRecord[] {
+  const invoiceMap = new Map<string, Invoice>();
+  for (const inv of invoices) {
+    invoiceMap.set(inv.id, inv);
+  }
+
+  const records: AccessoriesSaleHistoryRecord[] = [];
+  for (const item of items) {
+    const inv = invoiceMap.get(item.invoice_id);
+    if (!inv) continue;
+
+    const { dateStr, timeStr, isoDate } = formatInvoiceDateTime(inv.created_at, inv.invoice_date);
+
+    if (filters?.startDate && isoDate && isoDate < filters.startDate) continue;
+    if (filters?.endDate && isoDate && isoDate > filters.endDate) continue;
+
+    const qty = Math.max(1, Math.floor(item.quantity || 1));
+    for (let idx = 1; idx <= qty; idx++) {
+      records.push({
+        id: `${item.id}#${idx}`,
+        invoice_id: inv.id,
+        invoice_number: inv.invoice_number,
+        invoice_item_id: item.id,
+        product_name: item.product_name,
+        piece_index: idx,
+        piece_total: qty,
+        sale_iso_date: isoDate,
+        sale_date: dateStr,
+        sale_time: timeStr,
+        selling_price: item.actual_price,
+        cost_price: item.cost_snapshot,
+        created_at: inv.created_at || inv.invoice_date,
+      });
+    }
+  }
+
+  records.sort((a, b) => {
+    const tA = new Date(a.created_at).getTime() || 0;
+    const tB = new Date(b.created_at).getTime() || 0;
+    return tB - tA;
+  });
+
+  return records;
 }
 
 /**
@@ -294,6 +378,35 @@ export const salesService = {
 
     const allItems = getLocalInvoiceItems();
     return allItems.filter(item => item.invoice_id === invoiceId);
+  },
+
+  /**
+   * Get all invoice items across all invoices
+   */
+  async getAllInvoiceItems(): Promise<InvoiceItem[]> {
+    if (isTauri()) {
+      try {
+        return await invoke<InvoiceItem[]>('get_all_accessories_invoice_items');
+      } catch (err) {
+        console.warn('Tauri get_all_accessories_invoice_items failed, using local storage', err);
+      }
+    }
+
+    return getLocalInvoiceItems();
+  },
+
+  /**
+   * Get individual sold piece history records with optional inclusive date-range filtering
+   */
+  async getSalesHistory(filters?: {
+    startDate?: string;
+    endDate?: string;
+  }): Promise<AccessoriesSaleHistoryRecord[]> {
+    const [invoices, allItems] = await Promise.all([
+      this.getInvoices({}),
+      this.getAllInvoiceItems(),
+    ]);
+    return buildSalesHistoryRecords(invoices, allItems, filters);
   },
 
   /**

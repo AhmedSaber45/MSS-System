@@ -29,6 +29,140 @@ export function calculateNetSales(grossSales: number, totalReturns: number): num
   return Math.max(0, roundMoney(gross - returns));
 }
 
+export interface InvoiceCostItemInput {
+  quantity: number;
+  costPrice: number;
+}
+
+export interface InvoiceCostSummary {
+  totalCost: number;
+  finalTotal: number;
+  isBelowCost: boolean;
+  lossAmount: number;
+}
+
+/**
+ * Calculate total cost of invoice items and whether the final selling total
+ * falls strictly below the total cost (Final Invoice Total < Total Cost).
+ */
+export function calculateInvoiceCostSummary(
+  items: InvoiceCostItemInput[],
+  finalTotal: number
+): InvoiceCostSummary {
+  const totalCost = roundMoney(
+    items.reduce((sum, item) => sum + Math.max(0, item.quantity || 0) * Math.max(0, item.costPrice || 0), 0)
+  );
+  const roundedFinalTotal = roundMoney(Math.max(0, finalTotal || 0));
+  const isBelowCost = roundedFinalTotal < totalCost;
+  const lossAmount = isBelowCost ? roundMoney(totalCost - roundedFinalTotal) : 0;
+
+  return {
+    totalCost,
+    finalTotal: roundedFinalTotal,
+    isBelowCost,
+    lossAmount,
+  };
+}
+
+export interface TwoLevelCostItemInput {
+  id: string;
+  name: string;
+  quantity: number;
+  lineTotal: number;
+  costPrice: number;
+}
+
+export interface LineCostWarning {
+  id: string;
+  name: string;
+  lineTotal: number;
+  allocatedDiscount: number;
+  effectiveSellingAmount: number;
+  lineCost: number;
+  isBelowCost: boolean;
+  lossAmount: number;
+}
+
+export interface TwoLevelCostWarnings {
+  totalCost: number;
+  finalTotal: number;
+  isInvoiceBelowCost: boolean;
+  invoiceLossAmount: number;
+  lineWarnings: LineCostWarning[];
+}
+
+/**
+ * Calculate invoice-level and per-product below-cost warnings with exact
+ * proportional allocation of the invoice-level discount.
+ */
+export function calculateTwoLevelCostWarnings(
+  items: TwoLevelCostItemInput[],
+  invoiceDiscount: number
+): TwoLevelCostWarnings {
+  const cleanDiscount = roundMoney(Math.max(0, invoiceDiscount || 0));
+  const sumLineTotals = roundMoney(
+    items.reduce((sum, item) => sum + Math.max(0, item.lineTotal || 0), 0)
+  );
+  const effectiveInvoiceDiscount = Math.min(cleanDiscount, sumLineTotals);
+
+  const lineWarnings: LineCostWarning[] = items.map(item => ({
+    id: item.id,
+    name: item.name,
+    lineTotal: roundMoney(Math.max(0, item.lineTotal || 0)),
+    allocatedDiscount: 0,
+    effectiveSellingAmount: roundMoney(Math.max(0, item.lineTotal || 0)),
+    lineCost: roundMoney(Math.max(0, item.quantity || 0) * Math.max(0, item.costPrice || 0)),
+    isBelowCost: false,
+    lossAmount: 0,
+  }));
+
+  if (effectiveInvoiceDiscount > 0 && sumLineTotals > 0) {
+    let allocatedSumCents = 0;
+    const totalDiscountCents = Math.round(effectiveInvoiceDiscount * 100);
+    let lastEligibleIdx = -1;
+
+    for (let i = 0; i < lineWarnings.length; i++) {
+      if (lineWarnings[i].lineTotal > 0) {
+        lastEligibleIdx = i;
+      }
+    }
+
+    for (let i = 0; i < lineWarnings.length; i++) {
+      const lw = lineWarnings[i];
+      if (lw.lineTotal <= 0) continue;
+
+      let shareCents: number;
+      if (i === lastEligibleIdx) {
+        shareCents = totalDiscountCents - allocatedSumCents;
+      } else {
+        shareCents = Math.round((lw.lineTotal / sumLineTotals) * totalDiscountCents);
+        allocatedSumCents += shareCents;
+      }
+
+      lw.allocatedDiscount = roundMoney(shareCents / 100);
+      lw.effectiveSellingAmount = roundMoney(Math.max(0, lw.lineTotal - lw.allocatedDiscount));
+    }
+  }
+
+  for (const lw of lineWarnings) {
+    lw.isBelowCost = lw.effectiveSellingAmount < lw.lineCost;
+    lw.lossAmount = lw.isBelowCost ? roundMoney(lw.lineCost - lw.effectiveSellingAmount) : 0;
+  }
+
+  const totalCost = roundMoney(lineWarnings.reduce((sum, lw) => sum + lw.lineCost, 0));
+  const finalTotal = roundMoney(Math.max(0, sumLineTotals - effectiveInvoiceDiscount));
+  const isInvoiceBelowCost = finalTotal < totalCost;
+  const invoiceLossAmount = isInvoiceBelowCost ? roundMoney(totalCost - finalTotal) : 0;
+
+  return {
+    totalCost,
+    finalTotal,
+    isInvoiceBelowCost,
+    invoiceLossAmount,
+    lineWarnings,
+  };
+}
+
 /**
  * Calculate Net COGS from Original COGS and Reversed COGS for sellable returned items
  * Formula: Net COGS = Original COGS - Reversed COGS
