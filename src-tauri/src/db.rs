@@ -654,6 +654,18 @@ pub fn init_db() -> Result<Connection, rusqlite::Error> {
     conn.execute("CREATE INDEX IF NOT EXISTS idx_movements_product ON accessories_inventory_movements(product_id);", [])?;
     conn.execute("CREATE INDEX IF NOT EXISTS idx_movements_created ON accessories_inventory_movements(created_at);", [])?;
 
+    // 9. Create accessories_services table (Reusable Services Catalog)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS accessories_services (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            default_price REAL NOT NULL CHECK (default_price >= 0),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+        [],
+    )?;
+
     Ok(conn)
 }
 
@@ -892,17 +904,6 @@ pub fn delete_product(conn: &Connection, id: &str) -> Result<(), String> {
     if rows_affected == 0 {
         return Err("لم يتم العثور على الصنف لحذفه".into());
     }
-    // 9. Create accessories_services table (Reusable Services Catalog)
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS accessories_services (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL UNIQUE,
-            default_price REAL NOT NULL CHECK (default_price >= 0),
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );",
-        [],
-    )?;
 
     Ok(())
 }
@@ -1146,44 +1147,6 @@ pub fn fetch_purchase_items(conn: &Connection, purchase_id: &str) -> Result<Vec<
                 quantity: row.get(5)?,
                 unit_cost: row.get(6)?,
                 total_cost: row.get(7)?,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-
-    let mut items = Vec::new();
-    for i in item_iter {
-        items.push(i.map_err(|e| e.to_string())?);
-    }
-    Ok(items)
-}
-
-pub fn fetch_all_invoice_items(conn: &Connection) -> Result<Vec<InvoiceItem>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, invoice_id, product_id, product_name, product_code, barcode, 
-                    quantity, original_price, discount, actual_price, cost_snapshot, line_total,
-                    COALESCE(item_type, 'product')
-             FROM accessories_invoice_items
-             ORDER BY product_name ASC",
-        )
-        .map_err(|e| e.to_string())?;
-
-    let item_iter = stmt
-        .query_map([], |row| {
-            Ok(InvoiceItem {
-                id: row.get(0)?,
-                invoice_id: row.get(1)?,
-                product_id: row.get(2)?,
-                product_name: row.get(3)?,
-                product_code: row.get(4)?,
-                barcode: row.get(5)?,
-                quantity: row.get(6)?,
-                original_price: row.get(7)?,
-                discount: row.get(8)?,
-                actual_price: row.get(9)?,
-                cost_snapshot: row.get(10)?,
-                line_total: row.get(11)?,
-                item_type: row.get(12)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -2769,18 +2732,6 @@ pub fn restore_db_from_backup(filename: &str) -> Result<(), String> {
     fs::copy(&source_path, &db_path)
         .map_err(|e| format!("فشل استرجاع قاعدة البيانات: {}", e))?;
 
-    // 9. Create accessories_services table (Reusable Services Catalog)
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS accessories_services (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL UNIQUE,
-            default_price REAL NOT NULL CHECK (default_price >= 0),
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );",
-        [],
-    )?;
-
     Ok(())
 }
 
@@ -2802,18 +2753,6 @@ pub fn export_backup_file(filename: &str, target_path: &str) -> Result<(), Strin
 
     fs::copy(&source_path, &final_dest)
         .map_err(|e| format!("فشل تصدير النسخة الاحتياطية إلى المسار المحدد: {}", e))?;
-
-    // 9. Create accessories_services table (Reusable Services Catalog)
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS accessories_services (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL UNIQUE,
-            default_price REAL NOT NULL CHECK (default_price >= 0),
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );",
-        [],
-    )?;
 
     Ok(())
 }

@@ -3,7 +3,7 @@ pub mod full_backup;
 
 use db::{
     create_backup_file, execute_multi_destination_backup_with_options, execute_stock_adjustment,
-    export_backup_file, fetch_all_invoices, fetch_all_products, fetch_all_purchases,
+    export_backup_file, fetch_all_invoices, fetch_all_invoice_items, fetch_all_products, fetch_all_purchases,
     fetch_all_returns, fetch_categories, fetch_inventory_movements, fetch_invoice_items,
     fetch_product_by_id, fetch_purchase_items, fetch_return_items, get_backups_dir, get_db_path,
     init_db, insert_product, insert_purchase, insert_return, insert_sale, list_all_backups,
