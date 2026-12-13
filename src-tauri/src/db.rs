@@ -2632,21 +2632,6 @@ pub fn prune_backups(keep_count: usize) -> Result<(), String> {
     Ok(())
 }
 
-    // 9. Create accessories_services table (Reusable Services Catalog)
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS accessories_services (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL UNIQUE,
-            default_price REAL NOT NULL CHECK (default_price >= 0),
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );",
-        [],
-    )?;
-
-    Ok(())
-}
-
 pub fn list_all_backups() -> Result<Vec<BackupInfo>, String> {
     let backups_dir = get_backups_dir();
     let entries = fs::read_dir(&backups_dir).map_err(|e| e.to_string())?;
