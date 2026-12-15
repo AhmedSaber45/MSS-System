@@ -682,7 +682,7 @@ pub fn fetch_all_products(conn: &Connection) -> Result<Vec<Product>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT id, name, code, barcode, category, cost, price, stock, 
-                    low_stock_threshold, description, created_at, updated_at, exclude_from_shortage 
+                    low_stock_threshold, description, updated_at, exclude_from_shortage 
              FROM accessories_products 
              ORDER BY updated_at DESC",
         )
@@ -701,9 +701,8 @@ pub fn fetch_all_products(conn: &Connection) -> Result<Vec<Product>, String> {
                 stock: row.get(7)?,
                 low_stock_threshold: row.get(8)?,
                 description: row.get(9)?,
-                created_at: row.get(10)?,
-                updated_at: row.get(11)?,
-                exclude_from_shortage: row.get::<_, i64>(12)? != 0,
+                updated_at: row.get(10)?,
+                exclude_from_shortage: row.get::<_, i64>(11)? != 0,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -719,7 +718,7 @@ pub fn fetch_product_by_id(conn: &Connection, id: &str) -> Result<Option<Product
     let mut stmt = conn
         .prepare(
             "SELECT id, name, code, barcode, category, cost, price, stock, 
-                    low_stock_threshold, description, created_at, updated_at, exclude_from_shortage 
+                    low_stock_threshold, description, updated_at, exclude_from_shortage 
              FROM accessories_products 
              WHERE id = ?1",
         )
@@ -738,9 +737,8 @@ pub fn fetch_product_by_id(conn: &Connection, id: &str) -> Result<Option<Product
                 stock: row.get(7)?,
                 low_stock_threshold: row.get(8)?,
                 description: row.get(9)?,
-                created_at: row.get(10)?,
-                updated_at: row.get(11)?,
-                exclude_from_shortage: row.get::<_, i64>(12)? != 0,
+                updated_at: row.get(10)?,
+                exclude_from_shortage: row.get::<_, i64>(11)? != 0,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -929,7 +927,7 @@ pub fn search_products(conn: &Connection, query: &str) -> Result<Vec<Product>, S
     let mut stmt = conn
         .prepare(
             "SELECT id, name, code, barcode, category, cost, price, stock, 
-                    low_stock_threshold, description, created_at, updated_at, exclude_from_shortage 
+                    low_stock_threshold, description, updated_at, exclude_from_shortage 
              FROM accessories_products 
              WHERE name LIKE ?1 OR code LIKE ?1 OR barcode LIKE ?1 OR category LIKE ?1
              ORDER BY updated_at DESC",
@@ -949,9 +947,8 @@ pub fn search_products(conn: &Connection, query: &str) -> Result<Vec<Product>, S
                 stock: row.get(7)?,
                 low_stock_threshold: row.get(8)?,
                 description: row.get(9)?,
-                created_at: row.get(10)?,
-                updated_at: row.get(11)?,
-                exclude_from_shortage: row.get::<_, i64>(12)? != 0,
+                updated_at: row.get(10)?,
+                exclude_from_shortage: row.get::<_, i64>(11)? != 0,
             })
         })
         .map_err(|e| e.to_string())?;
