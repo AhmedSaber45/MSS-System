@@ -608,7 +608,7 @@ test('MSS Model Reports & Quantity Printing Suite (Isolated)', async (t) => {
     const theadCount = (html.match(/<thead>/g) || []).length;
     assert.equal(theadCount, pages.length, 'Every page must repeat table header');
     assert.equal((html.match(/الإجمالي الكلي/g) || []).length, 1, 'Summary row must appear exactly once on the final page');
-    assert.equal(formatSummaryCellValue(totals, 'price'), '');
+    assert.equal(formatSummaryCellValue(totals, 'price'), '0 EGP');
     assert.equal(formatSummaryCellValue(totals, 'notes'), '');
     assert.equal(formatSummaryCellValue(totals, 'quantity'), '50,000');
     assert.match(html, /background:#ffffff;color:#000000/);
