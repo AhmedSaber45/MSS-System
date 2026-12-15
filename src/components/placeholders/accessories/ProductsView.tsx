@@ -620,7 +620,7 @@ export const ProductsView: React.FC = () => {
         isOpen={isEditModalOpen}
         onClose={() => !isSubmitting && setIsEditModalOpen(false)}
         title={`تعديل الصنف: ${selectedProduct?.name || ''}`}
-        subtitle="تحديث بيانات الصنف وأسعاره في قاعدة بيانات SQLite المحلية"
+        subtitle=""
         size="lg"
         footer={
           <>

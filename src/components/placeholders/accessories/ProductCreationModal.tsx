@@ -327,8 +327,8 @@ export const ProductCreationModal: React.FC<ProductCreationModalProps> = ({
       title={isFromPurchaseInvoice ? 'إضافة صنف جديد للفاتورة' : 'إضافة منتج إكسسوار جديد'}
       subtitle={
         isFromPurchaseInvoice
-          ? 'تسجيل بطاقة صنف جديدة في المنتجات وإدراجها مباشرة في فاتورة الشراء الحالية'
-          : 'إضافة صنف جديد إلى كتالوج إكسسوارات المحل وقاعدة البيانات المحلية'
+          ? 'تسجيل  صنف جديدة    وإضافته في فاتورة الشراء الحالية'
+          : '   '
       }
       size="lg"
       zIndexClassName={zIndexClassName}
