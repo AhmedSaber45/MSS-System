@@ -644,26 +644,99 @@ export function buildModelReportData(params: {
       a.display_name.localeCompare(b.display_name, 'ar')
   );
 
-  const totals = rows.reduce(
-    (acc, r) => ({
-      total_quantity: acc.total_quantity + r.total_quantity,
-      available_quantity: acc.available_quantity + r.available_quantity,
-      sold_quantity: acc.sold_quantity + r.sold_quantity,
-      total_revenue: roundMoney(acc.total_revenue + r.total_revenue),
-    }),
-    {
-      total_quantity: 0,
-      available_quantity: 0,
-      sold_quantity: 0,
-      total_revenue: 0,
-    }
-  );
+  const totals = computeModelReportTotals(rows);
 
   return {
     branch: selectedBranch,
     generated_at: new Date().toISOString(),
     rows,
     totals,
+  };
+}
+
+export function computeModelReportTotals(
+  rows: ModelReportRow[],
+  wholesaleDiscount: number = 0
+): ModelReportData['totals'] {
+  const validDiscount =
+    Number.isFinite(wholesaleDiscount) && wholesaleDiscount >= 0 ? wholesaleDiscount : 0;
+
+  return rows.reduce(
+    (acc, r) => {
+      const retailUnit = r.selling_price ?? 0;
+      const wholesaleUnit = retailUnit > 0 ? Math.max(0, roundMoney(retailUnit - validDiscount)) : 0;
+      const costUnit = r.cost_price ?? 0;
+
+      return {
+        total_quantity: acc.total_quantity + r.total_quantity,
+        available_quantity: acc.available_quantity + r.available_quantity,
+        sold_quantity: acc.sold_quantity + r.sold_quantity,
+        total_revenue: roundMoney(acc.total_revenue + r.total_revenue),
+        available_cost_total: roundMoney(acc.available_cost_total + r.available_quantity * costUnit),
+        available_wholesale_total: roundMoney(
+          acc.available_wholesale_total + r.available_quantity * wholesaleUnit
+        ),
+        available_retail_total: roundMoney(acc.available_retail_total + r.available_quantity * retailUnit),
+      };
+    },
+    {
+      total_quantity: 0,
+      available_quantity: 0,
+      sold_quantity: 0,
+      total_revenue: 0,
+      available_cost_total: 0,
+      available_wholesale_total: 0,
+      available_retail_total: 0,
+    }
+  );
+}
+
+export function filterAndSelectModelReportRows(
+  rows: ModelReportRow[],
+  options: { availableOnly: boolean; excludedIds: Set<string> }
+): ModelReportRow[] {
+  return rows.filter(r => {
+    if (options.availableOnly && r.available_quantity <= 0) return false;
+    if (options.excludedIds.has(r.model_id)) return false;
+    return true;
+  });
+}
+
+export function computeDeductionSummary(
+  grandTotalBefore: number,
+  additionalDeduction: number
+): {
+  grandTotalBefore: number;
+  additionalDeduction: number;
+  grandTotalAfter: number;
+  isValid: boolean;
+  error?: string;
+} {
+  const before = roundMoney(Math.max(0, grandTotalBefore));
+  if (!Number.isFinite(additionalDeduction) || additionalDeduction < 0) {
+    return {
+      grandTotalBefore: before,
+      additionalDeduction: 0,
+      grandTotalAfter: before,
+      isValid: false,
+      error: 'قيمة الخصم يجب أن تكون رقماً غير سالب.',
+    };
+  }
+  const deduction = roundMoney(additionalDeduction);
+  if (deduction > before) {
+    return {
+      grandTotalBefore: before,
+      additionalDeduction: deduction,
+      grandTotalAfter: before,
+      isValid: false,
+      error: 'قيمة الخصم لا يمكن أن تتجاوز الإجمالي قبل الخصم.',
+    };
+  }
+  return {
+    grandTotalBefore: before,
+    additionalDeduction: deduction,
+    grandTotalAfter: roundMoney(before - deduction),
+    isValid: true,
   };
 }
 
@@ -814,11 +887,11 @@ export function formatSummaryCellValue(
     case 'sold':
       return new Intl.NumberFormat('en-US').format(totals.sold_quantity);
     case 'price':
-      return '';
+      return formatCurrency(totals.available_retail_total);
     case 'cost_price':
-      return '';
+      return formatCurrency(totals.available_cost_total);
     case 'wholesale_price':
-      return '';
+      return formatCurrency(totals.available_wholesale_total);
     case 'total':
       return formatCurrency(totals.total_revenue);
     case 'notes':

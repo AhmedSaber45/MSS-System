@@ -15,8 +15,9 @@ pub struct Product {
     pub price: f64,
     pub stock: i64,
     pub low_stock_threshold: i64,
+    #[serde(default)]
+    pub exclude_from_shortage: bool,
     pub description: Option<String>,
-    pub created_at: String,
     pub updated_at: String,
 }
 
@@ -30,6 +31,8 @@ pub struct NewProductInput {
     pub price: f64,
     pub stock: i64,
     pub low_stock_threshold: i64,
+    #[serde(default)]
+    pub exclude_from_shortage: bool,
     pub description: Option<String>,
 }
 
@@ -43,6 +46,8 @@ pub struct UpdateProductInput {
     pub price: f64,
     pub stock: i64,
     pub low_stock_threshold: i64,
+    #[serde(default)]
+    pub exclude_from_shortage: bool,
     pub description: Option<String>,
 }
 
@@ -367,6 +372,7 @@ pub fn init_db() -> Result<Connection, rusqlite::Error> {
             price REAL NOT NULL DEFAULT 0.0 CHECK (price >= 0),
             stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
             low_stock_threshold INTEGER NOT NULL DEFAULT 5 CHECK (low_stock_threshold >= 0),
+            exclude_from_shortage INTEGER NOT NULL DEFAULT 0 CHECK (exclude_from_shortage IN (0, 1)),
             description TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -597,6 +603,7 @@ pub fn init_db() -> Result<Connection, rusqlite::Error> {
     let _ = conn.execute("ALTER TABLE accessories_invoices ADD COLUMN remaining_balance REAL NOT NULL DEFAULT 0.0;", []);
     let _ = conn.execute("ALTER TABLE accessories_invoices ADD COLUMN due_date TEXT;", []);
     let _ = conn.execute("ALTER TABLE accessories_invoices ADD COLUMN installments_count INTEGER NOT NULL DEFAULT 0;", []);
+    let _ = conn.execute("ALTER TABLE accessories_products ADD COLUMN exclude_from_shortage INTEGER NOT NULL DEFAULT 0;", []);
 
     // Create accessories_payments table
     conn.execute(
@@ -675,7 +682,7 @@ pub fn fetch_all_products(conn: &Connection) -> Result<Vec<Product>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT id, name, code, barcode, category, cost, price, stock, 
-                    low_stock_threshold, description, created_at, updated_at 
+                    low_stock_threshold, description, created_at, updated_at, exclude_from_shortage 
              FROM accessories_products 
              ORDER BY updated_at DESC",
         )
@@ -696,6 +703,7 @@ pub fn fetch_all_products(conn: &Connection) -> Result<Vec<Product>, String> {
                 description: row.get(9)?,
                 created_at: row.get(10)?,
                 updated_at: row.get(11)?,
+                exclude_from_shortage: row.get::<_, i64>(12)? != 0,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -711,7 +719,7 @@ pub fn fetch_product_by_id(conn: &Connection, id: &str) -> Result<Option<Product
     let mut stmt = conn
         .prepare(
             "SELECT id, name, code, barcode, category, cost, price, stock, 
-                    low_stock_threshold, description, created_at, updated_at 
+                    low_stock_threshold, description, created_at, updated_at, exclude_from_shortage 
              FROM accessories_products 
              WHERE id = ?1",
         )
@@ -732,6 +740,7 @@ pub fn fetch_product_by_id(conn: &Connection, id: &str) -> Result<Option<Product
                 description: row.get(9)?,
                 created_at: row.get(10)?,
                 updated_at: row.get(11)?,
+                exclude_from_shortage: row.get::<_, i64>(12)? != 0,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -781,8 +790,8 @@ pub fn insert_product(conn: &Connection, input: NewProductInput) -> Result<Produ
 
     conn.execute(
         "INSERT INTO accessories_products 
-            (id, name, code, barcode, category, cost, price, stock, low_stock_threshold, description, created_at, updated_at) 
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            (id, name, code, barcode, category, cost, price, stock, low_stock_threshold, exclude_from_shortage, description, created_at, updated_at) 
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             id,
             input.name.trim(),
@@ -793,6 +802,7 @@ pub fn insert_product(conn: &Connection, input: NewProductInput) -> Result<Produ
             input.price,
             input.stock,
             input.low_stock_threshold,
+            if input.exclude_from_shortage { 1 } else { 0 },
             clean_desc,
             now,
             now,
@@ -817,8 +827,8 @@ pub fn insert_product(conn: &Connection, input: NewProductInput) -> Result<Produ
         price: input.price,
         stock: input.stock,
         low_stock_threshold: input.low_stock_threshold,
+        exclude_from_shortage: input.exclude_from_shortage,
         description: clean_desc,
-        created_at: now.clone(),
         updated_at: now,
     })
 }
@@ -864,8 +874,8 @@ pub fn update_product(
     let rows_affected = conn.execute(
         "UPDATE accessories_products 
          SET name = ?1, code = ?2, barcode = ?3, category = ?4, cost = ?5, 
-             price = ?6, stock = ?7, low_stock_threshold = ?8, description = ?9, updated_at = ?10
-         WHERE id = ?11",
+             price = ?6, stock = ?7, low_stock_threshold = ?8, exclude_from_shortage = ?9, description = ?10, updated_at = ?11
+         WHERE id = ?12",
         params![
             input.name.trim(),
             input.code.trim(),
@@ -875,6 +885,7 @@ pub fn update_product(
             input.price,
             input.stock,
             input.low_stock_threshold,
+            if input.exclude_from_shortage { 1 } else { 0 },
             clean_desc,
             now,
             id,
@@ -918,7 +929,7 @@ pub fn search_products(conn: &Connection, query: &str) -> Result<Vec<Product>, S
     let mut stmt = conn
         .prepare(
             "SELECT id, name, code, barcode, category, cost, price, stock, 
-                    low_stock_threshold, description, created_at, updated_at 
+                    low_stock_threshold, description, created_at, updated_at, exclude_from_shortage 
              FROM accessories_products 
              WHERE name LIKE ?1 OR code LIKE ?1 OR barcode LIKE ?1 OR category LIKE ?1
              ORDER BY updated_at DESC",
@@ -940,6 +951,7 @@ pub fn search_products(conn: &Connection, query: &str) -> Result<Vec<Product>, S
                 description: row.get(9)?,
                 created_at: row.get(10)?,
                 updated_at: row.get(11)?,
+                exclude_from_shortage: row.get::<_, i64>(12)? != 0,
             })
         })
         .map_err(|e| e.to_string())?;

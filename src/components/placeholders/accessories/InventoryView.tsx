@@ -16,8 +16,11 @@ import {
   CheckCircle2,
   RefreshCw,
   DollarSign,
+  FileText,
 } from 'lucide-react';
 import { formatCurrency, formatDate, formatPieceCount } from '@/lib/utils';
+import { ShortageReportModal } from './ShortageReportModal';
+import { isShortageFilter } from '@/lib/shortageReport';
 import { useNavigation } from '@/context/NavigationContext';
 import { usePageRefresh } from '@/context/PageRefreshContext';
 import { productsService } from '@/services/productsService';
@@ -30,6 +33,8 @@ export const InventoryView: React.FC = () => {
   const { showNotification } = useNotification();
   const { routeParams, clearRouteParams } = useNavigation();
   const { isRefreshing, triggerRefresh } = usePageRefresh();
+
+  const [isShortageReportOpen, setIsShortageReportOpen] = useState(false);
 
   // Active Tab: 'levels' (أرصدة المخزون) | 'movements' (سجل الحركات)
   const [activeTab, setActiveTab] = useState<'levels' | 'movements'>('levels');
@@ -104,10 +109,12 @@ export const InventoryView: React.FC = () => {
     for (const p of products) {
       totalUnits += p.stock;
       totalCostVal += p.stock * p.cost;
-      if (p.stock === 0) {
-        outCount += 1;
-      } else if (p.stock <= p.low_stock_threshold) {
-        lowCount += 1;
+      if (!p.exclude_from_shortage) {
+        if (p.stock === 0) {
+          outCount += 1;
+        } else if (p.stock <= p.low_stock_threshold) {
+          lowCount += 1;
+        }
       }
     }
 
@@ -135,10 +142,10 @@ export const InventoryView: React.FC = () => {
       }
 
       if (selectedStatus === 'in_stock' && p.stock <= p.low_stock_threshold) return false;
-      if (selectedStatus === 'low_stock' && (p.stock === 0 || p.stock > p.low_stock_threshold)) return false;
-      if (selectedStatus === 'out_of_stock' && p.stock > 0) return false;
+      if (selectedStatus === 'low_stock' && (p.exclude_from_shortage || p.stock === 0 || p.stock > p.low_stock_threshold)) return false;
+      if (selectedStatus === 'out_of_stock' && (p.exclude_from_shortage || p.stock > 0)) return false;
       // Combined low-stock filter: includes both out-of-stock (stock = 0) and low-stock (stock <= threshold)
-      if (selectedStatus === 'low_and_out' && p.stock > p.low_stock_threshold) return false;
+      if (selectedStatus === 'low_and_out' && (p.exclude_from_shortage || p.stock > p.low_stock_threshold)) return false;
 
       return true;
     });
@@ -387,13 +394,12 @@ export const InventoryView: React.FC = () => {
       header: 'مقدار التغيير',
       render: item => (
         <span
-          className={`font-mono font-bold text-sm tabular-nums ${
-            item.quantity_change > 0
+          className={`font-mono font-bold text-sm tabular-nums ${item.quantity_change > 0
               ? 'text-emerald-700'
               : item.quantity_change < 0
-              ? 'text-rose-700'
-              : 'text-slate-700'
-          }`}
+                ? 'text-rose-700'
+                : 'text-slate-700'
+            }`}
         >
           {item.quantity_change > 0 ? `+${item.quantity_change}` : item.quantity_change}
         </span>
@@ -441,7 +447,7 @@ export const InventoryView: React.FC = () => {
               leftIcon={<ArrowUpDown className="w-4.5 h-4.5" />}
               className="font-bold"
             >
-              تسوية جرد 
+              تسوية جرد
             </Button>
           </div>
         }
@@ -498,11 +504,10 @@ export const InventoryView: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('levels')}
-          className={`px-4 py-2 rounded-lg text-sm transition-colors flex items-center gap-2 ${
-            activeTab === 'levels'
+          className={`px-4 py-2 rounded-lg text-sm transition-colors flex items-center gap-2 ${activeTab === 'levels'
               ? 'bg-white shadow-subtle text-slate-900 font-bold border border-slate-300'
               : 'text-slate-600 hover:text-slate-900 font-medium'
-          }`}
+            }`}
         >
           <Boxes className="w-4.5 h-4.5 text-slate-600" />
           <span>أرصدة المخزون والتنبيهات</span>
@@ -514,11 +519,10 @@ export const InventoryView: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('movements')}
-          className={`px-4 py-2 rounded-lg text-sm transition-colors flex items-center gap-2 ${
-            activeTab === 'movements'
+          className={`px-4 py-2 rounded-lg text-sm transition-colors flex items-center gap-2 ${activeTab === 'movements'
               ? 'bg-white shadow-subtle text-slate-900 font-bold border border-slate-300'
               : 'text-slate-600 hover:text-slate-900 font-medium'
-          }`}
+            }`}
         >
           <History className="w-4.5 h-4.5 text-slate-600" />
           <span>سجل حركات المخزون </span>
@@ -569,6 +573,19 @@ export const InventoryView: React.FC = () => {
                   <option value="in_stock">المتوفر بكميات كافية</option>
                 </Select>
               </div>
+
+              {isShortageFilter(selectedStatus) && (
+                <div className="md:col-span-12 flex justify-end pt-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setIsShortageReportOpen(true)}
+                  >
+                    <FileText className="w-4 h-4 ml-1.5" />
+                    تقرير النواقص
+                  </Button>
+                </div>
+              )}
             </div>
           </Card>
 
@@ -632,6 +649,19 @@ export const InventoryView: React.FC = () => {
                   <option value="ADJUSTMENT_SUBTRACT">تسوية بالخصم </option>
                 </Select>
               </div>
+
+              {isShortageFilter(selectedStatus) && (
+                <div className="md:col-span-12 flex justify-end pt-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setIsShortageReportOpen(true)}
+                  >
+                    <FileText className="w-4 h-4 ml-1.5" />
+                    تقرير النواقص
+                  </Button>
+                </div>
+              )}
             </div>
           </Card>
 
@@ -723,33 +753,30 @@ export const InventoryView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setAdjustmentType('ADD')}
-                className={`p-2.5 rounded-lg border text-sm font-bold text-center transition-colors ${
-                  adjustmentType === 'ADD'
+                className={`p-2.5 rounded-lg border text-sm font-bold text-center transition-colors ${adjustmentType === 'ADD'
                     ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
                     : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'
-                }`}
+                  }`}
               >
                 + زيادة رصيد
               </button>
               <button
                 type="button"
                 onClick={() => setAdjustmentType('SUBTRACT')}
-                className={`p-2.5 rounded-lg border text-sm font-bold text-center transition-colors ${
-                  adjustmentType === 'SUBTRACT'
+                className={`p-2.5 rounded-lg border text-sm font-bold text-center transition-colors ${adjustmentType === 'SUBTRACT'
                     ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
                     : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'
-                }`}
+                  }`}
               >
                 - خصم رصيد
               </button>
               <button
                 type="button"
                 onClick={() => setAdjustmentType('SET')}
-                className={`p-2.5 rounded-lg border text-sm font-bold text-center transition-colors ${
-                  adjustmentType === 'SET'
+                className={`p-2.5 rounded-lg border text-sm font-bold text-center transition-colors ${adjustmentType === 'SET'
                     ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
                     : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'
-                }`}
+                  }`}
               >
                 = ضبط رصيد فعلي
               </button>
@@ -773,13 +800,12 @@ export const InventoryView: React.FC = () => {
             <div className="p-3.5 bg-slate-50/90 rounded-xl border border-slate-300 text-center">
               <span className="text-slate-500 block text-xs font-semibold mb-1">الرصيد بعد التسوية:</span>
               <span
-                className={`text-base font-bold font-mono tabular-nums ${
-                  calculatedNewStock < 0
+                className={`text-base font-bold font-mono tabular-nums ${calculatedNewStock < 0
                     ? 'text-rose-700'
                     : calculatedNewStock === 0
-                    ? 'text-amber-700'
-                    : 'text-slate-900'
-                }`}
+                      ? 'text-amber-700'
+                      : 'text-slate-900'
+                  }`}
               >
                 {formatPieceCount(calculatedNewStock, { zeroText: '0 قطعة' })}
               </span>
@@ -825,6 +851,15 @@ export const InventoryView: React.FC = () => {
           </div>
         </form>
       </Modal>
+      {/* Shortage Thermal Report Modal */}
+      {isShortageFilter(selectedStatus) && (
+        <ShortageReportModal
+          isOpen={isShortageReportOpen}
+          onClose={() => setIsShortageReportOpen(false)}
+          products={products}
+          activeFilter={selectedStatus}
+        />
+      )}
     </div>
   );
 };

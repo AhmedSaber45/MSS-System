@@ -8,6 +8,7 @@ export interface Product {
   price: number;
   stock: number;
   low_stock_threshold: number;
+  exclude_from_shortage?: boolean;
   description?: string | null;
   created_at: string;
   updated_at: string;
@@ -22,6 +23,7 @@ export interface NewProductInput {
   price: number;
   stock: number;
   low_stock_threshold: number;
+  exclude_from_shortage?: boolean;
   description?: string | null;
 }
 
@@ -34,6 +36,7 @@ export interface UpdateProductInput {
   price: number;
   stock: number;
   low_stock_threshold: number;
+  exclude_from_shortage?: boolean;
   description?: string | null;
 }
 

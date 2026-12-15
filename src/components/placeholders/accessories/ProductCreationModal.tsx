@@ -40,6 +40,7 @@ interface FormState {
   price: string;
   stock: string;
   low_stock_threshold: string;
+  exclude_from_shortage: boolean;
   description: string;
 }
 
@@ -52,6 +53,7 @@ const emptyFormState: FormState = {
   price: '',
   stock: '0',
   low_stock_threshold: '5',
+  exclude_from_shortage: false,
   description: '',
 };
 
@@ -264,6 +266,7 @@ export const ProductCreationModal: React.FC<ProductCreationModalProps> = ({
         // Stock increases when the purchase invoice is finalized (Rule 7 & Phase 7).
         stock: isFromPurchaseInvoice ? 0 : Math.floor(Number(formData.stock)),
         low_stock_threshold: Math.floor(Number(formData.low_stock_threshold)),
+        exclude_from_shortage: formData.exclude_from_shortage,
         description: formData.description.trim() || null,
       };
 
@@ -504,6 +507,24 @@ export const ProductCreationModal: React.FC<ProductCreationModalProps> = ({
             </span>
           </div>
         )}
+
+        {/* Exclude from low-stock alerts */}
+        <label className="flex items-start gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-100/70 transition-colors">
+          <input
+            type="checkbox"
+            checked={formData.exclude_from_shortage}
+            onChange={e => setFormData({ ...formData, exclude_from_shortage: e.target.checked })}
+            className="mt-0.5 w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+          />
+          <div className="flex-1">
+            <span className="block text-sm font-bold text-slate-900">
+              استبعاد من تنبيهات النواقص
+            </span>
+            <span className="block text-xs text-slate-600 mt-0.5">
+              لن يظهر هذا الصنف في قوائم النواقص أو تنبيهات المخزون المنخفض.
+            </span>
+          </div>
+        </label>
 
         {/* Description / Notes */}
         <div>

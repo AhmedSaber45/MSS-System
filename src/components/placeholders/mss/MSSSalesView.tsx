@@ -63,6 +63,8 @@ export interface SaleCartItem {
   unit_list_price: number;
   unit_price: number;
   discount: number;
+  unit_price_input?: string;
+  discount_input?: string;
   line_total: number;
   notes?: string;
 }
@@ -299,7 +301,8 @@ export const MSSSalesView: React.FC = () => {
 
   // Update unit price for a cart item
   const handleUpdateItemPrice = (deviceId: string, rawPrice: string | number) => {
-    const p = Math.max(0, Number(rawPrice) || 0);
+    const rawStr = String(rawPrice);
+    const p = rawStr.trim() === '' ? 0 : Math.max(0, Number(rawStr) || 0);
     setCartItems(prev =>
       prev.map(it => {
         if (it.device_id !== deviceId) return it;
@@ -308,7 +311,9 @@ export const MSSSalesView: React.FC = () => {
         return {
           ...it,
           unit_price: p,
+          unit_price_input: rawStr,
           discount,
+          discount_input: String(discount),
           line_total: qty * p,
         };
       })
@@ -317,7 +322,8 @@ export const MSSSalesView: React.FC = () => {
 
   // Update discount for a cart item
   const handleUpdateItemDiscount = (deviceId: string, rawDiscount: string | number) => {
-    const d = Math.max(0, Number(rawDiscount) || 0);
+    const rawStr = String(rawDiscount);
+    const d = rawStr.trim() === '' ? 0 : Math.max(0, Number(rawStr) || 0);
     setCartItems(prev =>
       prev.map(it => {
         if (it.device_id !== deviceId) return it;
@@ -326,7 +332,9 @@ export const MSSSalesView: React.FC = () => {
         return {
           ...it,
           unit_price: price,
+          unit_price_input: String(price),
           discount: d,
+          discount_input: rawStr,
           line_total: qty * price,
         };
       })
@@ -896,7 +904,8 @@ export const MSSSalesView: React.FC = () => {
                               type="number"
                               min="0"
                               step="50"
-                              value={item.unit_price}
+                              placeholder="0"
+                              value={item.unit_price_input !== undefined ? item.unit_price_input : String(item.unit_price)}
                               onChange={e => handleUpdateItemPrice(item.device_id, e.target.value)}
                               className="w-24 h-7 text-center font-mono font-bold text-xs rounded border border-slate-300 bg-white"
                             />
@@ -906,7 +915,8 @@ export const MSSSalesView: React.FC = () => {
                               type="number"
                               min="0"
                               step="50"
-                              value={item.discount}
+                              placeholder="0"
+                              value={item.discount_input !== undefined ? item.discount_input : String(item.discount)}
                               onChange={e => handleUpdateItemDiscount(item.device_id, e.target.value)}
                               className="w-20 h-7 text-center font-mono text-rose-600 font-bold text-xs rounded border border-slate-300 bg-white"
                             />

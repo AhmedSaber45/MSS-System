@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useLayoutEffect } from 'react';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/common/Card';
 import { Button } from '@/components/common/Button';
+import { formatCurrency } from '@/lib/utils';
 import { Modal } from '@/components/common/Modal';
 import { Spinner } from '@/components/common/Spinner';
 import {
@@ -16,6 +17,9 @@ import {
 import { useNotification } from '@/context/NotificationContext';
 import {
   buildModelReportData,
+  computeModelReportTotals,
+  filterAndSelectModelReportRows,
+  computeDeductionSummary,
   getModelReportColumns,
   getDefaultColumnSettings,
   loadModelReportPreferences,
@@ -65,6 +69,11 @@ interface PrintablePageSheetProps {
   totals?: ModelReportData['totals'];
   showSummaryRow?: boolean;
   fixedDimensions?: boolean;
+  deductionSummary?: {
+    grandTotalBefore: number;
+    additionalDeduction: number;
+    grandTotalAfter: number;
+  };
 }
 
 /**
@@ -80,6 +89,7 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
   totals,
   showSummaryRow = false,
   fixedDimensions = false,
+  deductionSummary,
 }) => {
   return (
     <div
@@ -169,10 +179,10 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
                         wordBreak: col.key === 'model' ? 'normal' : 'break-word',
                         fontVariantNumeric:
                           col.key === 'quantity' ||
-                          col.key === 'available' ||
-                          col.key === 'sold' ||
-                          col.key === 'price' ||
-                          col.key === 'total'
+                            col.key === 'available' ||
+                            col.key === 'sold' ||
+                            col.key === 'price' ||
+                            col.key === 'total'
                             ? 'tabular-nums'
                             : undefined,
                       }}
@@ -210,9 +220,8 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
                         text
                       ) : (
                         <span
-                          className={`inline-block transition-all duration-200 ease-out motion-reduce:transition-none ${
-                            text ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-0.5'
-                          }`}
+                          className={`inline-block transition-all duration-200 ease-out motion-reduce:transition-none ${text ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-0.5'
+                            }`}
                         >
                           {text}
                         </span>
@@ -250,9 +259,9 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
                       verticalAlign: 'middle',
                       fontVariantNumeric:
                         col.key === 'quantity' ||
-                        col.key === 'available' ||
-                        col.key === 'sold' ||
-                        col.key === 'total'
+                          col.key === 'available' ||
+                          col.key === 'sold' ||
+                          col.key === 'total'
                           ? 'tabular-nums'
                           : undefined,
                     }}
@@ -265,6 +274,27 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
           )}
         </tbody>
       </table>
+      {showSummaryRow && deductionSummary && (
+        <div
+          dir="rtl"
+          style={{
+            marginTop: '8px',
+            padding: '6px 10px',
+            border: '1px solid #374151',
+            backgroundColor: '#f8fafc',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontSize: '12px',
+            fontWeight: 700,
+            color: '#111827',
+          }}
+        >
+          <span>الإجمالي قبل الخصم: {formatCurrency(deductionSummary.grandTotalBefore)}</span>
+          <span>خصم من الإجمالي: {formatCurrency(deductionSummary.additionalDeduction)}</span>
+          <span>الإجمالي بعد الخصم: {formatCurrency(deductionSummary.grandTotalAfter)}</span>
+        </div>
+      )}
     </div>
   );
 };
@@ -338,6 +368,10 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
     saveModelReportPreferences(columnSettings, undefined, num);
   };
 
+  const [availableOnly, setAvailableOnly] = useState<boolean>(false);
+  const [excludedModelIds, setExcludedModelIds] = useState<Set<string>>(() => new Set());
+  const [additionalDeductionInput, setAdditionalDeductionInput] = useState<string>('0');
+
   // Preview modal & export states
   const [isPreviewModalOpen, setIsPreviewModalOpen] = useState<boolean>(false);
   const [isExportingImages, setIsExportingImages] = useState<boolean>(false);
@@ -394,16 +428,39 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
     setMeasuredHeights(nextHeights);
   }, [reportData.rows, activeColumns]);
 
+  const filteredReportRows = useMemo(
+    () =>
+      filterAndSelectModelReportRows(reportData.rows, {
+        availableOnly,
+        excludedIds: excludedModelIds,
+      }),
+    [reportData.rows, availableOnly, excludedModelIds]
+  );
+
+  const effectiveTotals = useMemo(
+    () => computeModelReportTotals(filteredReportRows, wholesaleDiscount),
+    [filteredReportRows, wholesaleDiscount]
+  );
+
+  const deductionSummary = useMemo(
+    () =>
+      computeDeductionSummary(
+        effectiveTotals.total_revenue,
+        additionalDeductionInput.trim() === '' ? 0 : Number(additionalDeductionInput)
+      ),
+    [effectiveTotals.total_revenue, additionalDeductionInput]
+  );
+
   const pages = useMemo(() => {
     return paginateModelReportRows(
-      reportData.rows,
+      filteredReportRows,
       activeColumns,
       MODEL_REPORT_MAX_BODY_HEIGHT,
       measuredHeights
     );
-  }, [reportData.rows, activeColumns, measuredHeights]);
+  }, [filteredReportRows, activeColumns, measuredHeights]);
 
-  const hasRows = reportData.rows.length > 0;
+  const hasRows = filteredReportRows.length > 0;
   const isBusy = isExportingImages || isExportingPdf || isPrinting;
 
   const handleExportImages = async () => {
@@ -461,9 +518,8 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
       showNotification({
         type: 'success',
         title: 'تم حفظ ملف PDF بنجاح',
-        message: `تم إنشاء وحفظ ملف (${res.filename}) بعدد ${res.pageCount} ${
-          res.pageCount === 1 ? 'صفحة' : 'صفحات'
-        }.`,
+        message: `تم إنشاء وحفظ ملف (${res.filename}) بعدد ${res.pageCount} ${res.pageCount === 1 ? 'صفحة' : 'صفحات'
+          }.`,
       });
     } catch (err: any) {
       showNotification({
@@ -485,7 +541,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
         pages,
         columns: activeColumns,
         branch: selectedBranch,
-        totals: reportData.totals,
+        totals: effectiveTotals,
         columnSettings,
         wholesaleDiscount,
       });
@@ -512,7 +568,7 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                 تقارير موديلات الاجهزة
               </CardTitle>
               <span className="text-xs font-mono bg-slate-200/70 text-slate-700 px-2 py-0.5 rounded-md font-bold">
-                {reportData.rows.length} موديل • {pages.length} {pages.length === 1 ? 'صفحة' : 'صفحات'}
+                {filteredReportRows.length} موديل • {pages.length} {pages.length === 1 ? 'صفحة' : 'صفحات'}
               </span>
             </div>
 
@@ -567,6 +623,100 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
             </div>
           </div>
         </CardHeader>
+
+        {/* Available-Only Filter, Additional Deduction & Row Selection */}
+        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <label className="inline-flex items-center gap-2 text-sm font-bold text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={availableOnly}
+                onChange={e => setAvailableOnly(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+              />
+              <span>عرض المتاح فقط</span>
+            </label>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="text-xs font-bold text-slate-700">خصم من الإجمالي:</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={additionalDeductionInput}
+                onChange={e => setAdditionalDeductionInput(e.target.value)}
+                className="w-32 px-2.5 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
+                placeholder="0"
+              />
+              <div className="flex items-center gap-3 text-xs">
+                <span className="text-slate-600">
+                  الإجمالي قبل الخصم:{' '}
+                  <strong className="font-mono text-slate-900">
+                    {formatCurrency(deductionSummary.grandTotalBefore)}
+                  </strong>
+                </span>
+                <span className="text-slate-300">|</span>
+                <span className="text-slate-600">
+                  الإجمالي بعد الخصم:{' '}
+                  <strong className="font-mono text-emerald-800">
+                    {formatCurrency(deductionSummary.grandTotalAfter)}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {!deductionSummary.isValid && deductionSummary.error && (
+            <div className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-1.5">
+              {deductionSummary.error}
+            </div>
+          )}
+
+          {reportData.rows.length > 0 && (
+            <details className="text-xs">
+              <summary className="cursor-pointer font-bold text-slate-700 hover:text-slate-900 select-none">
+                تحديد الموديلات المضمنة في التقرير ({filteredReportRows.length} من{' '}
+                {reportData.rows.filter(r => !availableOnly || r.available_quantity > 0).length})
+              </summary>
+              <div className="mt-2 max-h-40 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 p-2 bg-white border border-slate-200 rounded-lg">
+                {reportData.rows
+                  .filter(r => !availableOnly || r.available_quantity > 0)
+                  .map(row => {
+                    const isChecked = !excludedModelIds.has(row.model_id);
+                    return (
+                      <label
+                        key={row.model_id}
+                        className="flex items-center gap-2 px-2 py-1 rounded hover:bg-slate-50 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={e => {
+                            setExcludedModelIds(prev => {
+                              const next = new Set(prev);
+                              if (e.target.checked) {
+                                next.delete(row.model_id);
+                              } else {
+                                next.add(row.model_id);
+                              }
+                              return next;
+                            });
+                          }}
+                          className="w-3.5 h-3.5 rounded border-slate-300 text-slate-900"
+                        />
+                        <span className="truncate font-medium text-slate-800">
+                          {row.display_name}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500 mr-auto">
+                          ({row.available_quantity})
+                        </span>
+                      </label>
+                    );
+                  })}
+              </div>
+            </details>
+          )}
+        </div>
 
         <CardContent className="p-5 space-y-4">
           {/* Filters Grid */}
@@ -745,8 +895,9 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                     columns={activeColumns}
                     columnSettings={columnSettings}
                     wholesaleDiscount={wholesaleDiscount}
-                    totals={reportData.totals}
+                    totals={effectiveTotals}
                     showSummaryRow={pageIdx === pages.length - 1}
+                    deductionSummary={deductionSummary}
                   />
                 </div>
               </div>
@@ -760,9 +911,8 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
         isOpen={isPreviewModalOpen}
         onClose={() => setIsPreviewModalOpen(false)}
         title={`معاينة تقرير موديلات الاجهزة — ${selectedBranch === 'ALL' ? 'الكل' : selectedBranch}`}
-        subtitle={`إجمالي ${reportData.rows.length} موديل موزعة على ${pages.length} ${
-          pages.length === 1 ? 'صفحة' : 'صفحات'
-        } جاهزة للطباعة بالأبيض والأسود`}
+        subtitle={`إجمالي ${reportData.rows.length} موديل موزعة على ${pages.length} ${pages.length === 1 ? 'صفحة' : 'صفحات'
+          } جاهزة للطباعة بالأبيض والأسود`}
         size="full"
         footer={
           <div className="flex flex-wrap items-center justify-between w-full gap-2">
@@ -825,8 +975,9 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
                     columns={activeColumns}
                     columnSettings={columnSettings}
                     wholesaleDiscount={wholesaleDiscount}
-                    totals={reportData.totals}
+                    totals={effectiveTotals}
                     showSummaryRow={pageIdx === pages.length - 1}
+                    deductionSummary={deductionSummary}
                   />
                 </div>
               </div>
@@ -913,8 +1064,9 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
             columns={activeColumns}
             columnSettings={columnSettings}
             wholesaleDiscount={wholesaleDiscount}
-            totals={reportData.totals}
+            totals={effectiveTotals}
             showSummaryRow={pageIdx === pages.length - 1}
+            deductionSummary={deductionSummary}
             fixedDimensions
           />
         ))}

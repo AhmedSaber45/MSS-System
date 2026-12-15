@@ -1,6 +1,7 @@
 import React from 'react';
 import type { Invoice, InvoiceItem } from '@/types/sale.ts';
 import { formatCurrency } from '@/lib/utils';
+import { formatEgyptDate, formatEgyptTime12Hour, buildInvoiceFilename } from '@/lib/invoiceDateTime';
 import { Button } from '@/components/common/Button';
 import { Printer, FileText, Receipt, FileDown, X } from 'lucide-react';
 import { documentPrintService } from '@/lib/documentPrintService';
@@ -33,7 +34,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   const handlePrint = async () => {
     const elementId = format === 'a4' ? 'printable-invoice-a4' : 'printable-invoice-thermal';
     await documentPrintService.printElement(elementId, {
-      title: `فاتورة_${invoice.invoice_number}`,
+      title: buildInvoiceFilename('فاتورة', invoice.invoice_number, invoice.invoice_date),
       format: format,
     });
   };
@@ -43,7 +44,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
     const elementId = format === 'a4' ? 'printable-invoice-a4' : 'printable-invoice-thermal';
     try {
       await documentPrintService.exportToPdf(elementId, {
-        title: `فاتورة_مبيعات_${invoice.invoice_number}`,
+        title: buildInvoiceFilename('فاتورة_مبيعات', invoice.invoice_number, invoice.invoice_date),
         format: format,
         exportType: 'accessories_invoices',
       });
@@ -164,8 +165,13 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   {invoice.invoice_number}
                 </p>
                 <p className="text-xs text-slate-600 mt-0.5 font-mono tabular-nums">
-                  التاريخ: {invoice.invoice_date}
+                  التاريخ: {formatEgyptDate(invoice.invoice_date)}
                 </p>
+                {formatEgyptTime12Hour(invoice.created_at) && (
+                  <p className="text-xs text-slate-600 mt-0.5 font-mono tabular-nums" dir="rtl">
+                    الوقت: {formatEgyptTime12Hour(invoice.created_at)}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -410,8 +416,14 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-600">التاريخ:</span>
-                <span className="tabular-nums text-slate-800">{invoice.invoice_date}</span>
+                <span className="tabular-nums text-slate-800">{formatEgyptDate(invoice.invoice_date)}</span>
               </div>
+              {formatEgyptTime12Hour(invoice.created_at) && (
+                <div className="flex justify-between">
+                  <span className="text-slate-600">الوقت:</span>
+                  <span className="tabular-nums text-slate-800">{formatEgyptTime12Hour(invoice.created_at)}</span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-600">العميل:</span>
                 <span className="font-medium truncate max-w-[140px] text-slate-900">

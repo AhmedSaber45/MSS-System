@@ -10,6 +10,12 @@ import { PrintableInvoice } from '@/components/sales/PrintableInvoice.tsx';
 import { salesService } from '@/services/salesService.ts';
 import { useNotification } from '@/context/NotificationContext';
 import { formatCurrency } from '@/lib/utils';
+import {
+  SalesDatePreset,
+  getLocalTodayYYYYMMDD,
+  getPresetDateRange,
+  clampCustomDateRange,
+} from '@/lib/salesDateFilters';
 import type { AccessoriesSaleHistoryRecord, Invoice, InvoiceItem } from '@/types/sale.ts';
 import { Receipt, Calendar, X, History } from 'lucide-react';
 
@@ -17,8 +23,10 @@ export const SalesHistoryView: React.FC = () => {
   const { showNotification } = useNotification();
   const [records, setRecords] = useState<AccessoriesSaleHistoryRecord[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [startDate, setStartDate] = useState<string>('');
-  const [endDate, setEndDate] = useState<string>('');
+  const todayStr = getLocalTodayYYYYMMDD();
+  const [datePreset, setDatePreset] = useState<SalesDatePreset>('today');
+  const [startDate, setStartDate] = useState<string>(() => getPresetDateRange('today').startDate);
+  const [endDate, setEndDate] = useState<string>(() => getPresetDateRange('today').endDate);
 
   // Invoice preview modal state
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
@@ -49,7 +57,23 @@ export const SalesHistoryView: React.FC = () => {
     loadHistory();
   }, [loadHistory]);
 
+  const handleSelectPreset = (preset: SalesDatePreset) => {
+    setDatePreset(preset);
+    if (preset === 'all') {
+      setStartDate('');
+      setEndDate('');
+      return;
+    }
+    if (preset === 'custom') {
+      return;
+    }
+    const range = getPresetDateRange(preset);
+    setStartDate(range.startDate);
+    setEndDate(range.endDate);
+  };
+
   const handleClearFilters = () => {
+    setDatePreset('all');
     setStartDate('');
     setEndDate('');
   };
@@ -153,7 +177,28 @@ export const SalesHistoryView: React.FC = () => {
       />
 
       <Card>
-        <CardContent className="p-4">
+        <CardContent className="p-4 space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'today', label: 'اليوم' },
+                { id: 'yesterday', label: 'أمس' },
+                { id: 'this_week', label: 'هذا الأسبوع' },
+                { id: 'this_month', label: 'هذا الشهر' },
+                { id: 'custom', label: 'فترة مخصصة' },
+              ] as const
+            ).map(opt => (
+              <Button
+                key={opt.id}
+                variant={datePreset === opt.id ? 'primary' : 'outline'}
+                size="sm"
+                onClick={() => handleSelectPreset(opt.id)}
+              >
+                {opt.label}
+              </Button>
+            ))}
+          </div>
+
           <div className="flex flex-wrap items-end gap-4">
             <div className="w-48">
               <label className="text-xs font-bold text-slate-600 mb-1.5 flex items-center gap-1.5">
@@ -163,7 +208,13 @@ export const SalesHistoryView: React.FC = () => {
               <Input
                 type="date"
                 value={startDate}
-                onChange={e => setStartDate(e.target.value)}
+                max={endDate || todayStr}
+                onChange={e => {
+                  setDatePreset('custom');
+                  const clamped = clampCustomDateRange(e.target.value, endDate, todayStr);
+                  setStartDate(clamped.startDate);
+                  setEndDate(clamped.endDate);
+                }}
               />
             </div>
 
@@ -175,7 +226,13 @@ export const SalesHistoryView: React.FC = () => {
               <Input
                 type="date"
                 value={endDate}
-                onChange={e => setEndDate(e.target.value)}
+                max={todayStr}
+                onChange={e => {
+                  setDatePreset('custom');
+                  const clamped = clampCustomDateRange(startDate, e.target.value, todayStr);
+                  setStartDate(clamped.startDate);
+                  setEndDate(clamped.endDate);
+                }}
               />
             </div>
 

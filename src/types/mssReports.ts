@@ -214,6 +214,9 @@ export interface ModelReportData {
     available_quantity: number;
     sold_quantity: number;
     total_revenue: number;
+    available_cost_total: number;
+    available_wholesale_total: number;
+    available_retail_total: number;
   };
 }
 

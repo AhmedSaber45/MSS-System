@@ -54,8 +54,11 @@ export function sanitizeArabicFilename(name: string): string {
  * Example: formatArabicExportFilename('الاجهزة_المتاحة', 'xlsx')
  *          -> 'الاجهزة_المتاحة_2026-11-19.xlsx'
  */
-export function formatArabicExportFilename(baseName: string, ext: string = 'xlsx'): string {
-  const today = new Date().toISOString().split('T')[0]; // Format: YYYY-MM-DD
+export function formatArabicExportFilename(baseName: string, ext: string = 'xlsx', dateOverride?: string): string {
+  const effectiveDate =
+    dateOverride && /^\d{4}-\d{2}-\d{2}/.test(dateOverride.trim())
+      ? dateOverride.trim().slice(0, 10)
+      : new Date().toISOString().split('T')[0]; // Format: YYYY-MM-DD
   const cleanExt = ext.replace(/^\./, '');
 
   // Strip existing extension if present
@@ -64,10 +67,10 @@ export function formatArabicExportFilename(baseName: string, ext: string = 'xlsx
   // Check if cleanBase already ends with a YYYY-MM-DD date
   const dateRegex = /_\d{4}-\d{2}-\d{2}$/;
   if (dateRegex.test(cleanBase)) {
-    // If it already ends with a date, update to today's date (never duplicate date)
-    cleanBase = cleanBase.replace(dateRegex, `_${today}`);
+    // If it already ends with a date, update to effectiveDate (never duplicate date)
+    cleanBase = cleanBase.replace(dateRegex, `_${effectiveDate}`);
   } else {
-    cleanBase = `${cleanBase}_${today}`;
+    cleanBase = `${cleanBase}_${effectiveDate}`;
   }
 
   return `${sanitizeArabicFilename(cleanBase)}.${cleanExt}`;

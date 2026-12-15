@@ -39,6 +39,7 @@ interface FormState {
   price: string;
   stock: string;
   low_stock_threshold: string;
+  exclude_from_shortage: boolean;
   description: string;
 }
 
@@ -51,6 +52,7 @@ const emptyFormState: FormState = {
   price: '',
   stock: '0',
   low_stock_threshold: '5',
+  exclude_from_shortage: false,
   description: '',
 };
 
@@ -146,11 +148,11 @@ export const ProductsView: React.FC = () => {
       if (selectedStockFilter === 'in_stock') {
         if (product.stock <= product.low_stock_threshold) return false;
       } else if (selectedStockFilter === 'low_stock') {
-        if (product.stock === 0 || product.stock > product.low_stock_threshold) return false;
+        if (product.exclude_from_shortage || product.stock === 0 || product.stock > product.low_stock_threshold) return false;
       } else if (selectedStockFilter === 'out_of_stock') {
-        if (product.stock > 0) return false;
+        if (product.exclude_from_shortage || product.stock > 0) return false;
       } else if (selectedStockFilter === 'low_and_out') {
-        if (product.stock > product.low_stock_threshold) return false;
+        if (product.exclude_from_shortage || product.stock > product.low_stock_threshold) return false;
       }
 
       return true;
@@ -265,6 +267,7 @@ export const ProductsView: React.FC = () => {
       price: String(product.price),
       stock: String(product.stock),
       low_stock_threshold: String(product.low_stock_threshold),
+      exclude_from_shortage: Boolean(product.exclude_from_shortage),
       description: product.description || '',
     });
     setFormErrors({});
@@ -305,6 +308,7 @@ export const ProductsView: React.FC = () => {
         price: Number(formData.price),
         stock: Math.floor(Number(formData.stock)),
         low_stock_threshold: Math.floor(Number(formData.low_stock_threshold)),
+        exclude_from_shortage: formData.exclude_from_shortage,
         description: formData.description || null,
       };
 
@@ -743,6 +747,23 @@ export const ProductsView: React.FC = () => {
               error={formErrors.low_stock_threshold}
             />
           </div>
+
+          <label className="flex items-start gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-100/70 transition-colors">
+            <input
+              type="checkbox"
+              checked={formData.exclude_from_shortage}
+              onChange={e => setFormData({ ...formData, exclude_from_shortage: e.target.checked })}
+              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+            />
+            <div className="flex-1">
+              <span className="block text-sm font-bold text-slate-900">
+                استبعاد من تنبيهات النواقص
+              </span>
+              <span className="block text-xs text-slate-600 mt-0.5">
+                لن يظهر هذا الصنف في قوائم النواقص أو تنبيهات المخزون المنخفض.
+              </span>
+            </div>
+          </label>
 
           <div>
             <label className="block text-sm font-semibold text-slate-800 mb-1.5">

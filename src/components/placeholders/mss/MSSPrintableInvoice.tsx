@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { MSSInvoice, MSSInvoiceItem } from '@/types/mssCommerce';
 import { formatCurrency, formatDate } from '@/lib/utils';
+import { formatEgyptDate, formatEgyptTime12Hour } from '@/lib/invoiceDateTime';
 import { Button } from '@/components/common/Button';
 import { Printer, FileText, Receipt, FileDown, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { documentPrintService } from '@/lib/documentPrintService';
@@ -82,7 +83,7 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
   const handlePrint = async () => {
     const elementId = format === 'a4' ? 'mss-printable-invoice-a4' : 'mss-printable-invoice-thermal';
     await documentPrintService.printElement(elementId, {
-      title: formatArabicExportFilename(`فاتورة_${invoice.invoice_number}`),
+      title: formatArabicExportFilename(`فاتورة_${invoice.invoice_number}`, 'pdf', invoice.sale_date),
       format,
     });
   };
@@ -92,7 +93,7 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
     const elementId = format === 'a4' ? 'mss-printable-invoice-a4' : 'mss-printable-invoice-thermal';
     try {
       await documentPrintService.exportToPdf(elementId, {
-        title: formatArabicExportFilename(`فاتورة_${invoice.invoice_number}`, 'pdf'),
+        title: formatArabicExportFilename(`فاتورة_${invoice.invoice_number}`, 'pdf', invoice.sale_date),
         format,
         exportType: 'mss_invoices',
       });
@@ -278,8 +279,13 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
                   {invoice.invoice_number}
                 </p>
                 <p className="text-xs text-slate-600 mt-0.5 font-mono tabular-nums">
-                  التاريخ: {formatDate(invoice.sale_date)}
+                  التاريخ: {formatEgyptDate(invoice.sale_date) || formatDate(invoice.sale_date)}
                 </p>
+                {formatEgyptTime12Hour(invoice.created_at) && (
+                  <p className="text-xs text-slate-600 mt-0.5 font-mono tabular-nums" dir="rtl">
+                    الوقت: {formatEgyptTime12Hour(invoice.created_at)}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -601,8 +607,14 @@ export const MSSPrintableInvoice: React.FC<MSSPrintableInvoiceProps> = ({
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-600">التاريخ:</span>
-                <span className="tabular-nums text-slate-800">{formatDate(invoice.sale_date)}</span>
+                <span className="tabular-nums text-slate-800">{formatEgyptDate(invoice.sale_date) || formatDate(invoice.sale_date)}</span>
               </div>
+              {formatEgyptTime12Hour(invoice.created_at) && (
+                <div className="flex justify-between">
+                  <span className="text-slate-600">الوقت:</span>
+                  <span className="tabular-nums text-slate-800">{formatEgyptTime12Hour(invoice.created_at)}</span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-600">العميل:</span>
                 <span className="font-medium truncate max-w-[140px] text-slate-900">

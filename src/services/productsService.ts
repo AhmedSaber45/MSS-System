@@ -153,13 +153,13 @@ export const productsService = {
 
       if (filter.stockStatus && filter.stockStatus !== 'all') {
         if (filter.stockStatus === 'out_of_stock') {
-          products = products.filter(p => p.stock === 0);
+          products = products.filter(p => !p.exclude_from_shortage && p.stock === 0);
         } else if (filter.stockStatus === 'low_stock') {
-          products = products.filter(p => p.stock > 0 && p.stock <= p.low_stock_threshold);
+          products = products.filter(p => !p.exclude_from_shortage && p.stock > 0 && p.stock <= p.low_stock_threshold);
         } else if (filter.stockStatus === 'in_stock') {
           products = products.filter(p => p.stock > p.low_stock_threshold);
         } else if (filter.stockStatus === 'low_and_out') {
-          products = products.filter(p => p.stock <= p.low_stock_threshold);
+          products = products.filter(p => !p.exclude_from_shortage && p.stock <= p.low_stock_threshold);
           products.sort((a, b) => (a.stock !== b.stock ? a.stock - b.stock : a.name.localeCompare(b.name, 'ar')));
         }
       }
@@ -222,6 +222,7 @@ export const productsService = {
             code,
             barcode: barcode || null,
             category: category || null,
+            exclude_from_shortage: Boolean(input.exclude_from_shortage),
             description: description || null,
           },
         });
@@ -256,6 +257,7 @@ export const productsService = {
       price: Number(input.price),
       stock: Math.floor(Number(input.stock)),
       low_stock_threshold: Math.floor(Number(input.low_stock_threshold)),
+      exclude_from_shortage: Boolean(input.exclude_from_shortage),
       description: description || null,
       created_at: now,
       updated_at: now,
@@ -294,6 +296,7 @@ export const productsService = {
             code,
             barcode: barcode || null,
             category: category || null,
+            exclude_from_shortage: Boolean(input.exclude_from_shortage),
             description: description || null,
           },
         });
@@ -334,6 +337,7 @@ export const productsService = {
       price: Number(input.price),
       stock: Math.floor(Number(input.stock)),
       low_stock_threshold: Math.floor(Number(input.low_stock_threshold)),
+      exclude_from_shortage: Boolean(input.exclude_from_shortage),
       description: description || null,
       updated_at: new Date().toISOString(),
     };
