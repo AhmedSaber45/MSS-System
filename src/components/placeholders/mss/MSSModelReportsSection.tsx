@@ -74,6 +74,7 @@ interface PrintablePageSheetProps {
     additionalDeduction: number;
     grandTotalAfter: number;
   };
+  excludedModelIds?: Set<string>;
 }
 
 /**
@@ -90,6 +91,7 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
   showSummaryRow = false,
   fixedDimensions = false,
   deductionSummary,
+  excludedModelIds,
 }) => {
   return (
     <div
@@ -149,8 +151,10 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
             return (
               <tr
                 key={row.model_id}
+                data-model-id={row.model_id}
                 style={{
                   backgroundColor: bgColor,
+                  opacity: excludedModelIds?.has(row.model_id) ? 0.4 : 1,
                   pageBreakInside: 'avoid',
                   breakInside: 'avoid',
                 }}
@@ -295,6 +299,87 @@ const ModelReportPrintableSheet: React.FC<PrintablePageSheetProps> = ({
           <span>الإجمالي بعد الخصم: {formatCurrency(deductionSummary.grandTotalAfter)}</span>
         </div>
       )}
+    </div>
+  );
+};
+
+interface PreviewWithRailProps extends PrintablePageSheetProps {
+  excludedModelIds: Set<string>;
+  onToggleModel: (modelId: string, checked: boolean) => void;
+}
+
+const ModelReportPreviewWithRail: React.FC<PreviewWithRailProps> = ({
+  rows,
+  excludedModelIds,
+  onToggleModel,
+  ...sheetProps
+}) => {
+  const sheetWrapperRef = useRef<HTMLDivElement>(null);
+  const [rowPositions, setRowPositions] = useState<Array<{ id: string; top: number; height: number }>>([]);
+
+  useLayoutEffect(() => {
+    const wrapper = sheetWrapperRef.current;
+    if (!wrapper) return;
+
+    const measure = () => {
+      const wrapperRect = wrapper.getBoundingClientRect();
+      const trs = wrapper.querySelectorAll<HTMLTableRowElement>('tbody tr[data-model-id]');
+      const next: Array<{ id: string; top: number; height: number }> = [];
+      trs.forEach(tr => {
+        const id = tr.dataset.modelId;
+        if (!id) return;
+        const rect = tr.getBoundingClientRect();
+        next.push({
+          id,
+          top: rect.top - wrapperRect.top,
+          height: rect.height,
+        });
+      });
+      setRowPositions(next);
+    };
+
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrapper);
+    return () => observer.disconnect();
+  }, [rows, sheetProps.columns, sheetProps.columnSettings, sheetProps.wholesaleDiscount]);
+
+  return (
+    <div className="border border-slate-300 rounded-xl overflow-x-auto bg-white shadow-2xs">
+      <div className="min-w-[856px] flex items-start" dir="rtl">
+        <div
+          className="print:hidden relative shrink-0 w-9 select-none bg-slate-50/70 border-l border-slate-200 self-stretch"
+          aria-label="تحديد الموديلات المضمنة في التقرير"
+        >
+          {rowPositions.map(pos => {
+            const isChecked = !excludedModelIds.has(pos.id);
+            const row = rows.find(r => r.model_id === pos.id);
+            return (
+              <label
+                key={pos.id}
+                style={{ top: `${pos.top}px`, height: `${pos.height}px` }}
+                className="absolute inset-x-0 flex items-center justify-center cursor-pointer hover:bg-slate-100/80 transition-colors"
+                title={row ? `${isChecked ? 'استبعاد' : 'تضمين'} ${row.display_name}` : undefined}
+              >
+                <input
+                  type="checkbox"
+                  checked={isChecked}
+                  onChange={e => onToggleModel(pos.id, e.target.checked)}
+                  aria-label={row ? `تضمين ${row.display_name}` : 'تضمين الموديل'}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-slate-900 cursor-pointer"
+                />
+              </label>
+            );
+          })}
+        </div>
+        <div ref={sheetWrapperRef} className="flex-1 min-w-[820px]">
+          <ModelReportPrintableSheet
+            rows={rows}
+            excludedModelIds={excludedModelIds}
+            {...sheetProps}
+          />
+        </div>
+      </div>
     </div>
   );
 };
@@ -449,6 +534,22 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
         additionalDeductionInput.trim() === '' ? 0 : Number(additionalDeductionInput)
       ),
     [effectiveTotals.total_revenue, additionalDeductionInput]
+  );
+
+  const availableRows = useMemo(
+    () => reportData.rows.filter(r => !availableOnly || r.available_quantity > 0),
+    [reportData.rows, availableOnly]
+  );
+
+  const previewPages = useMemo(
+    () =>
+      paginateModelReportRows(
+        availableRows,
+        activeColumns,
+        MODEL_REPORT_MAX_BODY_HEIGHT,
+        measuredHeights
+      ),
+    [availableRows, activeColumns, measuredHeights]
   );
 
   const pages = useMemo(() => {
@@ -671,51 +772,6 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
               {deductionSummary.error}
             </div>
           )}
-
-          {reportData.rows.length > 0 && (
-            <details className="text-xs">
-              <summary className="cursor-pointer font-bold text-slate-700 hover:text-slate-900 select-none">
-                تحديد الموديلات المضمنة في التقرير ({filteredReportRows.length} من{' '}
-                {reportData.rows.filter(r => !availableOnly || r.available_quantity > 0).length})
-              </summary>
-              <div className="mt-2 max-h-40 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 p-2 bg-white border border-slate-200 rounded-lg">
-                {reportData.rows
-                  .filter(r => !availableOnly || r.available_quantity > 0)
-                  .map(row => {
-                    const isChecked = !excludedModelIds.has(row.model_id);
-                    return (
-                      <label
-                        key={row.model_id}
-                        className="flex items-center gap-2 px-2 py-1 rounded hover:bg-slate-50 cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={e => {
-                            setExcludedModelIds(prev => {
-                              const next = new Set(prev);
-                              if (e.target.checked) {
-                                next.delete(row.model_id);
-                              } else {
-                                next.add(row.model_id);
-                              }
-                              return next;
-                            });
-                          }}
-                          className="w-3.5 h-3.5 rounded border-slate-300 text-slate-900"
-                        />
-                        <span className="truncate font-medium text-slate-800">
-                          {row.display_name}
-                        </span>
-                        <span className="font-mono text-[11px] text-slate-500 mr-auto">
-                          ({row.available_quantity})
-                        </span>
-                      </label>
-                    );
-                  })}
-              </div>
-            </details>
-          )}
         </div>
 
         <CardContent className="p-5 space-y-4">
@@ -878,29 +934,37 @@ export const MSSModelReportsSection: React.FC<MSSModelReportsSectionProps> = ({
         </Card>
       ) : (
         <div className="space-y-5">
-          {pages.map((pageRows, pageIdx) => (
+          {previewPages.map((pageRows, pageIdx) => (
             <div key={pageIdx} className="space-y-1.5">
               <div className="flex items-center justify-between text-xs text-slate-600 px-1">
                 <span className="font-semibold">
-                  معاينة الطباعة — صفحة {pageIdx + 1} من {pages.length}
+                  معاينة الطباعة — صفحة {pageIdx + 1} من {previewPages.length}
                 </span>
                 <span className="font-mono text-[11px] text-slate-500">
                   {selectedBranch === 'ALL' ? 'الكل' : selectedBranch} ({pageRows.length} موديل)
                 </span>
               </div>
-              <div className="border border-slate-300 rounded-xl overflow-x-auto bg-white shadow-2xs">
-                <div className="min-w-[820px]">
-                  <ModelReportPrintableSheet
-                    rows={pageRows}
-                    columns={activeColumns}
-                    columnSettings={columnSettings}
-                    wholesaleDiscount={wholesaleDiscount}
-                    totals={effectiveTotals}
-                    showSummaryRow={pageIdx === pages.length - 1}
-                    deductionSummary={deductionSummary}
-                  />
-                </div>
-              </div>
+              <ModelReportPreviewWithRail
+                rows={pageRows}
+                columns={activeColumns}
+                columnSettings={columnSettings}
+                wholesaleDiscount={wholesaleDiscount}
+                totals={effectiveTotals}
+                showSummaryRow={pageIdx === previewPages.length - 1}
+                deductionSummary={deductionSummary}
+                excludedModelIds={excludedModelIds}
+                onToggleModel={(modelId, checked) => {
+                  setExcludedModelIds(prev => {
+                    const next = new Set(prev);
+                    if (checked) {
+                      next.delete(modelId);
+                    } else {
+                      next.add(modelId);
+                    }
+                    return next;
+                  });
+                }}
+              />
             </div>
           ))}
         </div>
